@@ -98,7 +98,8 @@ function discover_folders(PDO $db, string $cronLock): int {
                 break;
             }
         }
-        if (!$hasVideo && !$hasSubdir) continue;
+        // Un sous-dossier ne suffit pas : il faut une vidéo plus bas (sinon code, livres, jeux… : jamais d'affiche).
+        if (!$hasVideo && !($hasSubdir && sb_has_video_below($path))) continue;
 
         $paths[] = $path;
     }
@@ -159,6 +160,15 @@ rewind($cronFp);
 fwrite($cronFp, (string)getmypid());
 fflush($cronFp);
 
+// Purge ponctuelle : retire l'affiche des dossiers sans aucune vidéo (choix humains verified=100 jamais touchés).
+if (in_array('--purge-sans-video', $argv ?? [], true)) {
+    $dry = in_array('--dry-run', $argv, true);
+    $n = sb_purge_sans_video($db, $dbRead, null, $dry);
+    echo ($dry ? 'simulation : ' : '') . "$n lignes passées à __none__ (dossier sans vidéo)\n";
+    exit(0);
+}
+$sbRunStart = $db->query("SELECT datetime('now')")->fetchColumn();
+
 // Under the lock: concurrent launchers must not each walk the whole disk.
 try {
     $discovered = discover_folders($db, $cronLock);
@@ -184,6 +194,12 @@ do {
     }
 
     $rows = $dbRead->query("SELECT rowid, path, match_attempts FROM folder_posters WHERE poster_url IS NULL AND (match_attempts IS NULL OR match_attempts < 3) LIMIT 200")->fetchAll();
+    // Pas de vidéo dessous : pas de recherche TMDB, la ligne est close (__none__) et ne sera plus retentée.
+    $rows = array_values(array_filter($rows, function ($r) use ($db) {
+        if (sb_has_video_below($r['path'])) return true;
+        try { $db->prepare("UPDATE folder_posters SET poster_url = '__none__', match_attempts = 3, updated_at = datetime('now') WHERE rowid = :id AND poster_url IS NULL")->execute([':id' => $r['rowid']]); } catch (PDOException $e) {}
+        return false;
+    }));
     $pendingCount = count($rows);
     ai_log('SCAN start | pending=' . $pendingCount);
 
@@ -790,6 +806,10 @@ if ($refreshDays > 0 && $refreshBatch > 0) {
     }
 }
 
+// ── Pas de vidéo, pas d'affiche : contrôle des lignes écrites pendant ce passage (propagation comprise) ──
+try { $nSweep = sb_purge_sans_video($db, $dbRead, $sbRunStart, false); if ($nSweep) ai_log("NO-VIDEO | $nSweep affiches retirées"); }
+catch (Exception $e) { ai_log('NO-VIDEO error: ' . $e->getMessage()); }
+
 // ── Checkpoint WAL + backup DB after scan ──
 // Ensures the backup captures the post-scan state, not the pre-scan NULL state.
 try { $db->exec('PRAGMA wal_checkpoint(PASSIVE)'); } catch (PDOException $e) { ai_log('CHECKPOINT skip: ' . $e->getMessage()); }
@@ -801,6 +821,45 @@ if (filesize($dbFile) > 4096) {
 }
 
 // ── Helpers ──
+
+/**
+ * Vrai s'il existe au moins un fichier vidéo dans $path (fichier) ou sous lui (jusqu'à $depth niveaux).
+ * Au-delà de 5000 entrées on ne conclut pas et on répond vrai (prudence : la recherche normale se fait).
+ */
+function sb_has_video_below(string $path, int $depth = 4): bool {
+    static $EXT = ['mp4','mkv','avi','m4v','mov','wmv','flv','webm','ts','m2ts','mpg','mpeg'];
+    if (is_file($path)) return in_array(strtolower(pathinfo($path, PATHINFO_EXTENSION)), $EXT, true);
+    if (!is_dir($path)) return true; // disparu ou illisible : on ne décide pas ici
+    $budget = 5000;
+    $stack = [[$path, 0]];
+    while ($stack) {
+        [$d, $lvl] = array_pop($stack);
+        $items = @scandir($d, SCANDIR_SORT_NONE);
+        if ($items === false) continue;
+        foreach ($items as $it) {
+            if ($it[0] === '.') continue;
+            if (--$budget < 0) return true;
+            $full = $d . '/' . $it;
+            if (is_dir($full)) { if ($lvl < $depth) $stack[] = [$full, $lvl + 1]; continue; }
+            if (in_array(strtolower(pathinfo($it, PATHINFO_EXTENSION)), $EXT, true)) return true;
+        }
+    }
+    return false;
+}
+
+/** Passe à __none__ les affiches (verified < 100) de dossiers sans vidéo ; $since limite aux lignes écrites depuis. */
+function sb_purge_sans_video(PDO $db, PDO $dbRead, ?string $since, bool $dry): int {
+    $sql = "SELECT rowid, path FROM folder_posters WHERE (poster_url IS NULL OR poster_url != '__none__') AND (verified IS NULL OR verified < 100)";
+    if ($since !== null) $sql .= " AND updated_at >= " . $dbRead->quote($since);
+    $n = 0;
+    foreach ($dbRead->query($sql)->fetchAll() as $r) {
+        if (sb_has_video_below($r['path'])) continue;
+        $n++;
+        if ($dry) continue;
+        $db->prepare("UPDATE folder_posters SET poster_url = '__none__', match_attempts = 3, updated_at = datetime('now') WHERE rowid = :id AND (verified IS NULL OR verified < 100)")->execute([':id' => $r['rowid']]);
+    }
+    return $n;
+}
 
 /**
  * Multi-source search for studio artwork (collections > wikimedia > company)
