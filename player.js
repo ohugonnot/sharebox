@@ -944,11 +944,25 @@ function plog(tag, msg, data) {
                 // Si pas encore prêt, le serveur fait l'extraction complète (~30-50s sur gros fichiers)
                 fetch(this.urls[idx], {credentials:'same-origin'})
                     .then(function(r) {
+                        // 503 + Retry-After: the server is still reading the file for all the tracks (pre-cache): ask again
+                        if (r.status === 503) return {busy: true};
                         if (!r.ok) throw new Error('HTTP ' + r.status);
                         return r.text();
                     })
                     .then(function(t) {
                         if (gen !== self._gen) { plog('SUBS', 'DISCARDED: gen=' + gen + ' current=' + self._gen); return; }
+                        if (t && t.busy) {
+                            self._busyRetries = (self._busyRetries || 0) + 1;
+                            if (self._busyRetries > 12) {
+                                hint.textContent = 'Sous-titres indisponibles'; hint.className = 'player-hint error';
+                                setTimeout(function() { if (hint.textContent === 'Sous-titres indisponibles') hint.textContent = ''; }, 4000);
+                                return;
+                            }
+                            hint.textContent = 'Chargement des sous-titres\u2026'; hint.className = 'player-hint';
+                            setTimeout(function() { if (gen === self._gen) self.load(idx); }, 4000);
+                            return;
+                        }
+                        self._busyRetries = 0;
                         if (!t || !t.trim()) {
                             self._emptyRetries = (self._emptyRetries || 0) + 1;
                             plog('SUBS', 'empty VTT response #' + self._emptyRetries + ' — server may still be extracting');
@@ -962,6 +976,7 @@ function plog(tag, msg, data) {
                             return;
                         }
                         self._emptyRetries = 0;
+                        if (hint.textContent === 'Chargement des sous-titres\u2026') hint.textContent = '';
                         self.cues = parseVTT(t);
                         self._idx = self._find(realTime());
                         self._syncTrack();
@@ -1700,7 +1715,7 @@ function plog(tag, msg, data) {
             t3.textContent = 'Lecture dans ' + remaining + 's\u2026';
             // Preload probe du prochain épisode pour que le cache soit chaud
             if (episodeNav.next && episodeNav.next.url) {
-                var nextProbeUrl = episodeNav.next.url + (episodeNav.next.url.indexOf('?') !== -1 ? '&' : '?') + 'probe=1';
+                var nextProbeUrl = episodeNav.next.url + (episodeNav.next.url.indexOf('?') !== -1 ? '&' : '?') + 'probe=1&noprecache=1'; // warm the probe only: no whole-file subtitle read of a file not played yet
                 fetch(nextProbeUrl, {credentials: 'same-origin'}).catch(function(){});
             }
             var acts = document.createElement('div'); acts.className = 'autonext-actions';

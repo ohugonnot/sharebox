@@ -104,7 +104,7 @@ class SubtitlePrecacheTest extends TestCase
         $this->assertTrue(subtitle_precache_running($lock));
         $this->assertSame(3, subtitle_precache_run($f, filemtime($f), [0, 1], $this->work . '/t.db', $lock, '/dev/null'), 'busy: nothing launched');
         $this->assertSame(0, (int)(new PDO('sqlite:' . $this->work . '/t.db'))->query('SELECT count(*) FROM subtitle_cache')->fetchColumn());
-        flock($fp, LOCK_UN); fclose($fp);
+        flock($fp, LOCK_UN); fclose($fp); touch($lock, time() - 10);
         $this->assertFalse(subtitle_precache_running($lock));
         $this->assertSame(0, subtitle_precache_run($f, filemtime($f), [0, 1], $this->work . '/t.db', $lock, '/dev/null'));
         $this->assertSame(2, (int)(new PDO('sqlite:' . $this->work . '/t.db'))->query('SELECT count(*) FROM subtitle_cache')->fetchColumn());
@@ -165,5 +165,123 @@ class SubtitlePrecacheTest extends TestCase
             subtitle_precache_run('/x.mkv', 5, [0, 1, 2], $this->work . '/t.db', $this->work . '/lock', '/dev/null');
         } finally { putenv('PATH=' . $old); }
         $this->assertSame([0], array_map('intval', $db->query('SELECT track FROM subtitle_cache')->fetchAll(PDO::FETCH_COLUMN)));
+    }
+
+    // ── T-review: truncated output, undecodable tracks, pending lock, global bound ──
+
+    /** @param string $body shell code of a fake ffmpeg, args in "$@" */
+    private function withFakeFfmpeg(string $body, callable $fn): void
+    {
+        @mkdir($this->work . '/bin');
+        file_put_contents($this->work . '/bin/ffmpeg', "#!/bin/sh\n" . $body . "\n");
+        chmod($this->work . '/bin/ffmpeg', 0755);
+        $old = (string)getenv('PATH');
+        putenv('PATH=' . $this->work . '/bin:' . $old);
+        try { $fn(); } finally { putenv('PATH=' . $old); }
+    }
+
+    private const FAKE_WRITE = 'for a in "$@"; do case "$a" in *.vtt) printf "WEBVTT\\n\\n00:00:01.000 --> 00:00:02.000\\nx\\n" > "$a";; esac; done';
+
+    public function testNothingIsCachedWhenFfmpegFailsAfterWritingAValidLookingVtt(): void
+    {
+        // timeout (124) or a crash after the first cues: the file is truncated, a valid WEBVTT header proves nothing
+        foreach ([124, 1] as $rc) {
+            $this->withFakeFfmpeg(self::FAKE_WRITE . "\nexit $rc", function () use ($rc) {
+                $db = $this->db();
+                $r = subtitle_precache_run('/x.mkv', 5, [0, 1], $this->work . '/t.db', $this->work . '/lock', '/dev/null');
+                $this->assertNotSame(0, $r, "rc $rc: the worker reports the failure");
+                $this->assertSame(0, (int)$db->query('SELECT count(*) FROM subtitle_cache')->fetchColumn(), "rc $rc: nothing cached");
+                $db = null; @unlink($this->work . '/t.db');
+            });
+        }
+    }
+
+    public function testAnUndecodableTrackDoesNotCostTheGoodOnes(): void
+    {
+        // group pass (two -map) fails; one by one: track 0 fine, track 1 refused
+        $this->withFakeFfmpeg('n=0; for a in "$@"; do [ "$a" = "-map" ] && n=$((n+1)); done
+if [ "$n" -gt 1 ]; then ' . self::FAKE_WRITE . '; exit 1; fi
+case "$*" in *0:s:1*) exit 1;; esac
+' . self::FAKE_WRITE . '; exit 0', function () {
+            $db = $this->db();
+            $r = subtitle_precache_run('/x.mkv', 5, [0, 1], $this->work . '/t.db', $this->work . '/lock', '/dev/null');
+            $this->assertNotSame(0, $r);
+            $this->assertSame([0], array_map('intval', $db->query('SELECT track FROM subtitle_cache')->fetchAll(PDO::FETCH_COLUMN)));
+        });
+    }
+
+    public function testATimeoutIsNotRetriedTrackByTrack(): void
+    {
+        $this->withFakeFfmpeg('echo x >> ' . escapeshellarg($this->work . '/calls') . "\nexit 124", function () {
+            $this->db();
+            subtitle_precache_run('/x.mkv', 5, [0, 1, 2], $this->work . '/t.db', $this->work . '/lock', '/dev/null');
+            $this->assertCount(1, file($this->work . '/calls'), 'one pass, no per-track retry after a timeout');
+        });
+    }
+
+    public function testCommandIsBestEffortIoNotIdle(): void
+    {
+        $cmd = subtitle_precache_cmd('/f.mkv', [0], '/t', '/l');
+        $this->assertStringContainsString('ionice -c 2 -n 7', $cmd);
+        $this->assertStringNotContainsString('ionice -c 3', $cmd);
+    }
+
+    public function testOnlyKnownTextCodecsArePrecached(): void
+    {
+        foreach (['subrip', 'ass', 'ssa', 'webvtt', 'mov_text', 'text'] as $c) $this->assertTrue(subtitle_text_codec($c), $c);
+        foreach ([null, '', 'unknown', 'hdmv_pgs_subtitle', 'dvd_subtitle'] as $c) $this->assertFalse(subtitle_text_codec($c), (string)$c);
+        $subs = [['index' => 0, 'type' => 'text', 'codec' => 'subrip'], ['index' => 1, 'type' => 'text', 'codec' => 'unknown'], ['index' => 2, 'type' => 'text', 'codec' => null],
+                 ['index' => 3, 'type' => 'image', 'codec' => 'hdmv_pgs_subtitle'], ['index' => 4, 'type' => 'text', 'codec' => 'ass']];
+        $this->assertSame([0, 4], subtitle_precache_text_tracks($subs));
+    }
+
+    public function testASpawnedLockCountsAsRunningBeforeTheWorkerHoldsIt(): void
+    {
+        $lock = $this->work . '/pending.lock';
+        $this->assertFalse(subtitle_precache_running($lock));
+        touch($lock);                                   // what the spawn does, the worker has not started yet
+        $this->assertTrue(subtitle_precache_running($lock));
+        touch($lock, time() - 10);
+        $this->assertFalse(subtitle_precache_running($lock), 'an old unheld lock file is not a running pre-cache');
+    }
+
+    public function testWorkerLeavesAnOldLockFileBehind(): void
+    {
+        $f = $this->fixture();
+        if ($f === null) $this->markTestSkipped('ffmpeg/libx264 needed');
+        $this->db();
+        subtitle_precache_run($f, filemtime($f), [0], $this->work . '/t.db', $this->work . '/lock', '/dev/null');
+        $this->assertFalse(subtitle_precache_running($this->work . '/lock'), 'finished: not "pending" for the next 2 s');
+    }
+
+    public function testAtMostTwoPrecachesRunAtOnce(): void
+    {
+        $held = [];
+        for ($i = 1; $i <= SUBTITLE_PRECACHE_MAX; $i++) { $fp = fopen(subtitle_precache_slot_path($i), 'c'); $this->assertTrue(flock($fp, LOCK_EX | LOCK_NB)); $held[] = $fp; }
+        $this->assertSame(2, SUBTITLE_PRECACHE_MAX);
+        $this->db();
+        $this->assertSame(5, subtitle_precache_run('/x.mkv', 5, [0], $this->work . '/t.db', $this->work . '/lock', '/dev/null'), 'no slot: skipped, nothing read');
+        foreach ($held as $fp) { flock($fp, LOCK_UN); fclose($fp); }
+    }
+
+    public function testSpawnCommandUsesTheCliBinaryNotJustPhp(): void
+    {
+        $cmd = subtitle_precache_spawn_cmd('/f.mkv', 7, [1, 2], '/db', '/lock', '/log');
+        $this->assertStringContainsString(escapeshellarg(find_php_cli()), $cmd);
+        $this->assertStringStartsWith('setsid ', $cmd);
+        $this->assertStringEndsWith('>/dev/null 2>&1 &', $cmd);
+    }
+
+    public function testSpawnTouchesTheLockSoARequestRightAfterSeesAPrecacheInProgress(): void
+    {
+        // The worker is replaced by /bin/true (PHP_CLI_BINARY): it never takes the flock. Only the touch of the spawn can make the
+        // file look "running" to the subtitle request that follows the probe by a few ms.
+        $db = $this->db();
+        $script = $this->work . '/spawn.php';
+        file_put_contents($script, '<?php define("DB_PATH", ' . var_export($this->work . '/t.db', true) . '); define("STREAM_SLOT_DIR", ' . var_export($this->work, true)
+            . '); define("PHP_CLI_BINARY", "/bin/true"); require ' . var_export(__DIR__ . '/../functions.php', true)
+            . '; $db = new PDO("sqlite:" . DB_PATH); subtitle_precache_spawn($db, "/x.mkv", 5, [["index" => 0, "type" => "text", "codec" => "subrip"]]);'
+            . ' echo subtitle_precache_running(subtitle_precache_lock_path("/x.mkv")) ? "RUNNING" : "IDLE";');
+        $this->assertSame('RUNNING', trim((string)shell_exec(escapeshellarg(PHP_BINARY) . ' -d display_errors=0 ' . escapeshellarg($script) . ' 2>&1')));
     }
 }

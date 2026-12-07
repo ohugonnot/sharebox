@@ -31,6 +31,7 @@ class RemuxHttpTest extends TestCase
         if (!is_dir($work)) mkdir($work, 0755, true);
         $env = ['PATH' => $pathPrefix . getenv('PATH'), 'SBR_ROOT' => realpath(__DIR__ . '/..'), 'SBR_WORK' => $work, 'SBR_SYN' => self::$syn, 'HOME' => self::$work];
         if ($mode !== null) $env['SBR_REMUX_MODE'] = $mode;
+        if ($key === 'waitshort') $env['SBR_SUB_WAIT'] = '2';
         $cmd = sprintf('exec %s -d display_errors=0 -S 127.0.0.1:%d %s', escapeshellarg(PHP_BINARY), $port, escapeshellarg(realpath(__DIR__ . '/../tools/remux-recette/router.php')));
         $proc = proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'a'], 2 => ['file', '/dev/null', 'a']], $pipes, null, $env);
         for ($i = 0; $i < 50; $i++) {
@@ -75,7 +76,13 @@ class RemuxHttpTest extends TestCase
         file_put_contents(self::$work . '/flakybin/ffprobe', "#!/bin/sh\nif [ -e " . escapeshellarg(self::$work . '/flaky.flag') . " ]; then case \"\$*\" in *read_intervals*) exit 1;; esac; fi\nexec " . escapeshellarg($realProbe) . " \"\$@\"\n");
         chmod(self::$work . '/flakybin/ffprobe', 0755);
         self::startServer('flaky', 'on', self::$work . '/flakybin:');
-        self::startServer('offthenon', 'on', '', 'off');   // same database as 'off', mode switched on afterwards
+        // ffmpeg that prints a valid-looking WebVTT to stdout and then fails (killed by the timeout, crash...)
+        mkdir(self::$work . '/failbin', 0755, true);
+        file_put_contents(self::$work . '/failbin/ffmpeg', "#!/bin/sh\nprintf 'WEBVTT\\n\\n00:00:01.000 --> 00:00:02.000\\ncut here\\n'\nexit 124\n");
+        chmod(self::$work . '/failbin/ffmpeg', 0755);
+        self::startServer('failff', 'on', self::$work . '/failbin:');
+        self::startServer('offthenon', 'on', '', 'off');
+        self::startServer('waitshort', 'on', '', 'on');   // same work dir as 'on' (same lock files), waits 2 s for a pre-cache   // same database as 'off', mode switched on afterwards
         // H.264 in AVI: ffprobe answers, without any usable keyframe time (pts N/A)
         self::sh('ffmpeg -nostdin -v error -y -i ' . escapeshellarg(self::$syn . '/film.mkv') . ' -c:v libx264 -preset ultrafast -bf 0 -an ' . escapeshellarg(self::$syn . '/old.avi'));
     }
@@ -266,6 +273,43 @@ class RemuxHttpTest extends TestCase
         [$code, $body] = $this->get('on', 'p=subs.mkv&subtitle=2');
         $this->assertSame(200, $code);
         $this->assertStringContainsString('Trois', $body);
+    }
+
+    public function testProbeWithNoprecacheDoesNotReadTheFileForSubtitles(): void
+    {
+        $db = new PDO('sqlite:' . self::$servers['on']['work'] . '/share.db');
+        $this->json('on', 'p=subs.mkv&probe=1');
+        $this->waitCachedTracks('on', 3);
+        $db->exec('DELETE FROM subtitle_cache');
+        $this->json('on', 'p=subs.mkv&probe=1&noprecache=1');   // the preload of the next episode
+        usleep(1500000);
+        $this->assertSame(0, (int)$db->query('SELECT count(*) FROM subtitle_cache')->fetchColumn());
+        $this->json('on', 'p=subs.mkv&probe=1');                 // the real opening does
+        $this->assertSame(3, $this->waitCachedTracks('on', 3));
+    }
+
+    public function testTruncatedOnDemandSubtitleIsNotCached(): void
+    {
+        [$code, $body] = $this->get('failff', 'p=subs.mkv&subtitle=0');
+        $this->assertSame(0, (int)(new PDO('sqlite:' . self::$servers['failff']['work'] . '/share.db'))->query('SELECT count(*) FROM subtitle_cache')->fetchColumn(), 'ffmpeg failed (timeout 124): nothing cached');
+        $this->get('failff', 'p=subs.mkv&subtitle=0');
+        $this->assertSame(2, preg_match_all('/SUBTITLE extract \| track=0/', (string)@file_get_contents(self::$servers['failff']['work'] . '/stream.log')), 'asked again, not served from a cache');
+    }
+
+    public function testSubtitleRequestDuringAPrecacheAnswers503NotASecondFullRead(): void
+    {
+        $lock = self::$servers['on']['work'] . '/sharebox_subprecache_' . md5(realpath(self::$syn . '/film.mkv')) . '.lock';
+        $fp = fopen($lock, 'c');
+        $this->assertTrue(flock($fp, LOCK_EX | LOCK_NB));
+        try {
+            $t0 = microtime(true);
+            [$code, , $h] = $this->get('waitshort', 'p=film.mkv&subtitle=0', 0, 30);
+            $this->assertSame(503, $code, 'the pre-cache still holds the file: ask again later');
+            $this->assertArrayHasKey('retry-after', $h);
+            $this->assertLessThan(15, microtime(true) - $t0);
+            $log = (string)@file_get_contents(self::$servers['waitshort']['work'] . '/stream.log');
+            $this->assertStringNotContainsString('SUBTITLE extract', $log, 'no second full read while the pre-cache runs');
+        } finally { flock($fp, LOCK_UN); fclose($fp); }
     }
 
     public function testNonFiniteStartIsTakenAsNoStartAndHugeOneIsBounded(): void

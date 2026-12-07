@@ -21,7 +21,7 @@ if ($row = $cached->fetch()) {
         stream_log('PROBE cache-hit | ' . basename($resolvedPath) . ' | codec=' . ($decoded['videoCodec'] ?? '?') . ' h=' . ($decoded['videoHeight'] ?? '?') . ' audio=' . count($decoded['audio'] ?? []) . ' subs=' . count($decoded['subtitles'] ?? []));
         echo $row['result'];
         // The cached probe may predate the pre-cache (or it was cleaned): fetch the missing text tracks in the background
-        subtitle_precache_spawn($db, $resolvedPath, (int)$mtime, $decoded['subtitles'] ?? []);
+        if (($_GET['noprecache'] ?? '') !== '1') subtitle_precache_spawn($db, $resolvedPath, (int)$mtime, $decoded['subtitles'] ?? []);
         exit;
     }
 }
@@ -79,11 +79,12 @@ foreach (($data['streams'] ?? []) as $s) {
         $audioIdx++;
     } elseif ($s['codec_type'] === 'subtitle') {
         $imageCodecs = ['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'dvb_teletext', 'xsub', 'eia_608', 'eia_708'];
-        $subType = in_array($s['codec_name'] ?? '', $imageCodecs) ? 'image' : 'text';
+        // text only for codecs ffmpeg converts to WebVTT; an unknown codec (null) is neither burnt nor extracted
+        $subType = in_array($s['codec_name'] ?? '', $imageCodecs) ? 'image' : (subtitle_text_codec($s['codec_name'] ?? null) ? 'text' : 'unknown');
         $label = $lang ? strtoupper($lang) : 'Sous-titre ' . ($subIdx + 1);
         if ($title) $label .= ' — ' . $title;
         if ($subType === 'image') $label .= ' ★'; // indique burn-in requis
-        $subs[] = ['index' => $subIdx, 'stream' => $s['index'], 'codec' => $s['codec_name'], 'lang' => $lang, 'label' => $label, 'type' => $subType];
+        $subs[] = ['index' => $subIdx, 'stream' => $s['index'], 'codec' => $s['codec_name'] ?? null, 'lang' => $lang, 'label' => $label, 'type' => $subType];
         $subIdx++;
     }
 }
@@ -119,6 +120,6 @@ echo $result;
 
 // Pré-cache de TOUTES les pistes de sous-titres texte absentes du cache, en un seul passage ffmpeg détaché
 // (le fichier est lu une fois ; un verrou par fichier évite les doublons, subtitle.php l'attend au lieu de relire le fichier).
-subtitle_precache_spawn($db, $resolvedPath, (int)$mtime, $subs);
+if (($_GET['noprecache'] ?? '') !== '1') subtitle_precache_spawn($db, $resolvedPath, (int)$mtime, $subs);
 
 exit;

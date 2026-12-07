@@ -356,3 +356,36 @@ test('cascade: native that fails goes to the remux when it can carry the file, t
   p.video.error = { code: 3 }; p.video.dispatch('error'); await p.tick(10);
   assert.equal(p.state().mode, 'transcode', 'remux failed too: transcode');
 });
+
+// ---- subtitles: the server answers 503 while a pre-cache of the file runs
+const VTT = 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nbonjour\n';
+test('subtitles: a 503 (pre-cache still running) shows "Chargement des sous-titres" and is asked again, then displayed', async () => {
+  const probe = Object.assign({}, PROBE_H264, { subtitles: [{ index: 0, type: 'text', label: 'FR', lang: 'fr', codec: 'subrip' }] });
+  const p = createPlayer({ manualFetch: /subtitle=/ }); await p.answerProbe(probe); await p.tick(10);
+  await p.playing(120);
+  const sub = p.select('subtitle');
+  sub.value = '0'; sub.dispatch('change'); await p.flush();
+  const reqs = () => p.fetches.filter((f) => /subtitle=0/.test(f.url));
+  assert.equal(reqs().length, 1);
+  reqs()[0].resolve('', 503); await p.flush();
+  assert.match(p.els['hint'].textContent + p.els['hint'].querySelector('.player-hint-text').textContent, /Chargement des sous-titres/);
+  await p.tick(5000);
+  assert.equal(reqs().length, 2, 'asked again');
+  reqs()[1].resolve(VTT, 200); await p.flush();
+  assert.match(p.els['hint'].querySelector('.player-hint-text').textContent, /^(?!.*Chargement des sous-titres)/, 'message gone');
+});
+
+test('subtitles: after many 503 the player gives up with a message', async () => {
+  const probe = Object.assign({}, PROBE_H264, { subtitles: [{ index: 0, type: 'text', label: 'FR', lang: 'fr', codec: 'subrip' }] });
+  const p = createPlayer({ manualFetch: /subtitle=/ }); await p.answerProbe(probe); await p.tick(10);
+  await p.playing(120);
+  const sub = p.select('subtitle');
+  sub.value = '0'; sub.dispatch('change'); await p.flush();
+  for (let i = 0; i < 30; i++) { const r = p.fetches.filter((f) => /subtitle=0/.test(f.url)); r[r.length - 1].resolve('', 503); await p.flush(); await p.tick(5000); }
+  assert.ok(p.fetches.filter((f) => /subtitle=0/.test(f.url)).length <= 14, 'bounded retries');
+});
+
+test('next-episode preload asks for the probe without the subtitle pre-cache', async () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'player.js'), 'utf8');
+  assert.match(src, /'probe=1&noprecache=1'|probe=1\&noprecache=1/);
+});

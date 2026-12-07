@@ -24,6 +24,13 @@ if (subtitle_precache_wait($db, $resolvedPath, $trackIdx, $mtime)) {
         exit;
     }
 }
+if (subtitle_precache_running(subtitle_precache_lock_path($resolvedPath))) {
+    // Still reading the file for all the tracks: a second full read would only slow both down. The player asks again.
+    stream_log('SUBTITLE busy (pre-cache running) | track=' . $trackIdx . ' | ' . basename($resolvedPath));
+    http_response_code(503);
+    header('Retry-After: 4');
+    exit;
+}
 
 // Pas de cache — extraction complète (le pré-cache background du probe n'a pas encore fini)
 // Le JS affichera "Chargement sous-titres..." en attendant
@@ -32,11 +39,11 @@ $logFile = ffmpeg_log_path();
 ob_start();
 $cmd = 'timeout ' . SUBTITLE_EXTRACT_TIMEOUT . ' ffmpeg -i ' . escapeshellarg($resolvedPath)
     . ' -map 0:s:' . $trackIdx . ' -f webvtt pipe:1 -loglevel error 2>>' . escapeshellarg($logFile);
-passthru($cmd);
+passthru($cmd, $rc);
 $vtt = ob_get_clean();
 echo $vtt;
-// Ne cacher que du WebVTT valide (évite de servir du contenu corrompu indéfiniment)
-if ($vtt && str_starts_with(trim($vtt), 'WEBVTT')) {
+// Ne cacher que du WebVTT valide ET complet : un ffmpeg coupé par le timeout (rc 124) ou planté laisse un fichier tronqué
+if ($rc === 0 && $vtt && str_starts_with(trim($vtt), 'WEBVTT')) {
     try {
         $db->prepare("INSERT OR REPLACE INTO subtitle_cache (path, track, mtime, vtt) VALUES (:p, :t, :m, :v)")
            ->execute([':p' => $resolvedPath, ':t' => $trackIdx, ':m' => $mtime, ':v' => $vtt]);

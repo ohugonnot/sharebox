@@ -75,7 +75,7 @@ function createPlayer(opts = {}) {
       rec.reject = (e) => reject(e || new Error('network'));
       if (init && init.signal) init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
       // Auto answers (everything but the player's own keyframe / probe requests)
-      if (!/keyframe=|probe=1/.test(u)) rec.resolve('', 200);
+      if (!/keyframe=|probe=1/.test(u) && !(opts.manualFetch && opts.manualFetch.test(u))) rec.resolve('', 200);
     });
   }
   const created = [];

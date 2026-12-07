@@ -19,6 +19,7 @@ define('STREAM_MAX_CONCURRENT', 3);
 define('STREAM_REMUX_ENABLED', getenv('SBR_REMUX_ENABLED') === '1');
 if (($m = getenv('SBR_REMUX_MODE')) !== false && $m !== '') define('STREAM_REMUX_MODE', $m);
 if (($k = getenv('SBR_REMUX_MAX_KBPS')) !== false && $k !== '') define('STREAM_REMUX_MAX_KBPS', (int)$k);
+if (($w = getenv('SBR_SUB_WAIT')) !== false && $w !== '') define('SUBTITLE_PRECACHE_WAIT', (int)$w);
 define('STREAM_LOG', $work . '/stream.log');
 define('PROBE_SLOT_DIR', $work);
 define('UHD_LOCK_PATH', $work . '/uhd.lock');
