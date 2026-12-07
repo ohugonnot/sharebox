@@ -15,8 +15,9 @@ if ($row = $cached->fetch()) {
     // Invalider les entrées cache sans isMP4/isMKV ni les champs du remux (pixFmt, videoDelay...) : ajoutés après coup
     // colorTransfer est optionnel (sera vide '' pour les anciens caches, pas grave)
     $decoded = json_decode($row['result'], true);
-    // Mode on/optin and an H.264 entry written without the start lookup (mode was off, or it failed): ask again.
-    $startMissing = ($decoded['videoCodec'] ?? '') === 'h264' && ($decoded['videoDelay'] ?? null) === null && ($decoded['startLookup'] ?? '') !== 'none' && remux_mode() !== 'off';
+    // Mode on/optin and an H.264 entry written without the start lookup (mode was off, or it failed), or before the current
+    // revision of the remux fields (undeclared-reordering repair): ask again.
+    $startMissing = is_array($decoded) && probe_entry_is_stale($decoded, remux_mode());
     if (!$startMissing && isset($decoded['isMP4']) && isset($decoded['isMKV']) && isset($decoded['pixFmt']) && array_key_exists('videoDelay', $decoded) && array_key_exists('videoStart', $decoded)) {
         stream_log('PROBE cache-hit | ' . basename($resolvedPath) . ' | codec=' . ($decoded['videoCodec'] ?? '?') . ' h=' . ($decoded['videoHeight'] ?? '?') . ' audio=' . count($decoded['audio'] ?? []) . ' subs=' . count($decoded['subtitles'] ?? []));
         // A probe cached before the codec check may call 'text' a track ffmpeg cannot convert: classify it again
@@ -96,6 +97,8 @@ foreach (($data['streams'] ?? []) as $s) {
 // Only worth a second ffprobe for what the remux can carry (H.264); null = unknown (the player then does not remux).
 $videoDelay = null;
 $videoOffset0 = null;
+$reorder = null;
+$dtsShift = null;
 $startLookup = null;
 $startLookupFailed = false;
 // Mode off: the remux is not offered, so no extra ffprobe under the probe slot (the cache is completed when the mode is switched on).
@@ -104,10 +107,10 @@ if ($videoCodec === 'h264' && $remuxOn) {
     $lookup = remux_start_lookup($resolvedPath, 0.0);
     $startInfo = $lookup['info'];
     $startLookupFailed = $startInfo === null && $lookup['failed'];
-    if ($startInfo === null && !$lookup['failed']) $startLookup = 'none'; // ffprobe answered: no usable keyframe (AVI...), permanent
-    if ($startInfo !== null) { $videoDelay = $startInfo['delay']; $videoOffset0 = $startInfo['offsetPrev']; }
+    if ($startInfo === null && !$lookup['failed']) $startLookup = $lookup['refused'] !== null ? 'refused' : 'none'; // ffprobe answered: no usable keyframe (AVI...) or an undeclared reordering that cannot be repaired, permanent
+    if ($startInfo !== null) { $videoDelay = $startInfo['delay']; $videoOffset0 = $startInfo['offsetPrev']; $reorder = $startInfo['reorder']; $dtsShift = $startInfo['dtsShift']; }
 }
-$result = json_encode(['audio' => $audio, 'subtitles' => $subs, 'duration' => $duration, 'videoHeight' => $videoHeight, 'videoCodec' => $videoCodec, 'colorTransfer' => $colorTransfer, 'isMP4' => $isMP4, 'isMKV' => $isMKV, 'pixFmt' => $pixFmt, 'profile' => $videoProfile, 'startTime' => $startTime, 'bitrate' => $bitrateKbps, 'videoDelay' => $videoDelay, 'videoOffset0' => $videoOffset0, 'videoStart' => $videoStart, 'startLookup' => $startLookup]);
+$result = json_encode(['audio' => $audio, 'subtitles' => $subs, 'duration' => $duration, 'videoHeight' => $videoHeight, 'videoCodec' => $videoCodec, 'colorTransfer' => $colorTransfer, 'isMP4' => $isMP4, 'isMKV' => $isMKV, 'pixFmt' => $pixFmt, 'profile' => $videoProfile, 'startTime' => $startTime, 'bitrate' => $bitrateKbps, 'videoDelay' => $videoDelay, 'videoOffset0' => $videoOffset0, 'videoStart' => $videoStart, 'startLookup' => $startLookup, 'reorder' => $reorder, 'dtsShift' => $dtsShift, 'remuxRev' => REMUX_PROBE_REV]);
 stream_log('PROBE ffprobe | ' . basename($resolvedPath) . ' | codec=' . $videoCodec . ' h=' . $videoHeight . ' dur=' . round($duration) . 's fmt=' . $formatName . ' audio=' . count($audio) . ' subs=' . count($subs));
 
 // Stocker en cache (best-effort : on ignore si la DB est encore verrouillée)

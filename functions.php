@@ -14,6 +14,8 @@ const PROBE_WAIT              = 2;              // attente max d'un slot de sond
 const UHD_KILL_GRACE          = 3;              // attente de la mort du flux repris (seconds)
 const SUBTITLE_EXTRACT_TIMEOUT = 120;           // ffmpeg subtitle extraction timeout (seconds)
 const SUBTITLE_TRACK_MAX      = 99;             // max subtitle track index (anti-DoS)
+const REMUX_PROBE_REV = 2;                     // revision of the remux fields in probe.php's cached JSON (2: reordering repair); older H.264 entries are read again
+const REMUX_REORDER_TARGET = 4;                // frames of delay a repaired stream keeps (x264 never needs more than 2, pyramid hardware encoders 3)
 const REMUX_LOOKUP_BUDGET = 4.0;               // whole remux start lookup (all its ffprobe), seconds; the player gives up at 4 s too
 const STREAM_SLOT_TIMEOUT     = 15;             // max wait for a stream slot (seconds)
 const VMTOUCH_SIZE_LIMIT      = 2 * 1024 * 1024 * 1024; // page-cache warm only files < 2 GB
@@ -1330,18 +1332,85 @@ function remux_seek_margin(string $formatName, int $hasBFrames): float {
 }
 
 /**
- * Pure part of remux_start_info(): reads the JSON of the bounded ffprobe and computes the start of a remuxed stream.
- * $t is player time (pts - format start_time). Returns null when no keyframe <= t is in the window.
- * @param array<string,mixed> $j
- * @return array{prev:float,next:?float,delay:float,ss:float,offsetPrev:float,offsetNext:?float,startTime:float}|null
+ * Why a Matroska file that hides its B-frame reordering cannot be repaired on this window, or null when it can.
+ * Only called in repair mode (has_b_frames, read in strict mode, above REMUX_REORDER_TARGET). The repair shifts every dts by
+ * $shift ticks; it holds if no packet's pts falls below the shifted dts the demuxer will invent for it (the sorted pts,
+ * delayed by D packets), which is what the checks below prove on the probed window.
+ * @param list<array<string,mixed>> $packets in decode order
+ * @return string|null reason code: fps | cadence | window | timebase | depth | sim
  */
-function remux_parse_start_info(array $j, float $t): ?array {
+function remux_reorder_refusal(array $packets, int $D, int $fn, int $fd, int $tickRate, int $shift): ?string {
+    $fps = $fd > 0 && $fn > 0 ? $fn / $fd : 0.0;
+    if ($fps < 10.0 || $fps > 120.0) return 'fps';
+    if ($tickRate <= 0) return 'timebase';
+    $pts = [];
+    foreach ($packets as $p) {
+        if (!isset($p['pts_time']) || !is_numeric($p['pts_time'])) continue;
+        $pts[] = (int)round((float)$p['pts_time'] * $tickRate);
+    }
+    $n = count($pts);
+    if ($n < 8) return 'window';
+    $sorted = $pts;
+    sort($sorted);
+    $gaps = [];
+    for ($i = 1; $i < $n; $i++) $gaps[] = $sorted[$i] - $sorted[$i - 1];
+    sort($gaps);
+    $median = $gaps[intdiv(count($gaps), 2)] / $tickRate;
+    if (abs($median - 1 / $fps) > 0.001) return 'cadence';
+    // Depth of the window: the largest gap between the decode rank and the display rank of a packet.
+    // A window cut short only lowers it, never inflates it.
+    $rank = array_flip($sorted);          // ties (equal pts) are not a case: they would be refused by the muxer anyway
+    $depth = 0;
+    foreach ($pts as $i => $t) $depth = max($depth, $i - ($rank[$t] ?? $i));
+    if ($depth >= REMUX_REORDER_TARGET || $depth > $D) return 'depth';
+    // Simulation: the dts ffmpeg invents for packet N is sorted[N - D] (+ the shift): it must not pass the pts of N.
+    for ($i = $D; $i < $n; $i++) if ($pts[$i] < $sorted[$i - $D] + $shift + 1) return 'sim';
+    return null;
+}
+
+/**
+ * Pure part of remux_start_info(): reads the JSON of the bounded ffprobe and computes the start of a remuxed stream.
+ * $t is player time (pts - format start_time). Returns null when no keyframe <= t is in the window, or when the repair
+ * of an undeclared reordering cannot be guaranteed (then $refusal says why: the caller transcodes).
+ *
+ * The ffprobe runs in `-strict:v strict`: when the SPS declares no reordering, the H.264 decoder then takes the bound of the
+ * level as has_b_frames (D) instead of guessing from the first frames, and the Matroska demuxer makes true dts. A copy of
+ * such a file would otherwise glue frames together (dts guessed = pts, then "fixed" by rewriting the pts). In Matroska with
+ * D above REMUX_REORDER_TARGET ("repair" mode) the dts are shifted by $dtsShift ticks (-bsf:v setts) so the stream keeps
+ * REMUX_REORDER_TARGET frames of delay instead of D. The delay is a property of the file, not of the window: the same
+ * for the previous and the next keyframe, and the same whatever window is probed.
+ * @param array<string,mixed> $j
+ * @return array{prev:float,next:?float,delay:float,ss:float,offsetPrev:float,offsetNext:?float,startTime:float,reorder:string,dtsShift:int,tb:?string}|null
+ */
+function remux_parse_start_info(array $j, float $t, ?string &$refusal = null): ?array {
+    $refusal = null;
     $start = (float)($j['format']['start_time'] ?? 0);
     $fmt = (string)($j['format']['format_name'] ?? '');
     $st = $j['streams'][0] ?? [];
     $hasB = max(0, (int)($st['has_b_frames'] ?? 0));
     $fps = 0.0;
-    if (preg_match('#^(\d+)/(\d+)$#', (string)($st['avg_frame_rate'] ?? ''), $m) && (int)$m[2] > 0) $fps = (int)$m[1] / (int)$m[2];
+    $fn = $fd = 0;
+    if (preg_match('#^(\d+)/(\d+)$#', (string)($st['avg_frame_rate'] ?? ''), $m) && (int)$m[2] > 0) { $fn = (int)$m[1]; $fd = (int)$m[2]; $fps = $fn / $fd; }
+    $tb = isset($st['time_base']) && is_string($st['time_base']) && preg_match('#^(\d+)/(\d+)$#', $st['time_base'], $m) && (int)$m[1] > 0 && (int)$m[2] > 0 ? [(int)$m[1], (int)$m[2]] : null;
+    $mkv = str_contains($fmt, 'matroska') || str_contains($fmt, 'webm');
+    $repair = $mkv && $hasB > REMUX_REORDER_TARGET;
+    $dtsShift = 0;
+    $delayFix = null;
+    if ($repair) {
+        if ($tb === null) { $refusal = 'timebase'; return null; }
+        // ticks: the stream's time base is Tn/Td seconds per tick. strictTicks = the dts ffmpeg predicts for the first packet
+        // (pts - D/fps in whole microseconds, rounded to the tick); S brings the delay down to REMUX_REORDER_TARGET frames.
+        $okFps = $fn > 0 && $fd > 0;
+        if (!$okFps || $fps < 10.0 || $fps > 120.0) { $refusal = 'fps'; return null; }
+        [$tn, $td] = $tb;
+        $us = intdiv($hasB * 1000000 * $fd, $fn);
+        $strictTicks = intdiv(2 * $us * $td + $tn * 1000000, 2 * $tn * 1000000);
+        $dtsShift = intdiv(($hasB - REMUX_REORDER_TARGET) * $fd * $td, $fn * $tn);
+        $delayMs = intdiv(($strictTicks - $dtsShift) * 1000 * $tn + $td - 1, $td);   // rounded up to the millisecond
+        $delayFix = $delayMs / 1000;
+        $why = remux_reorder_refusal($j['packets'] ?? [], $hasB, $fn, $fd, (int)round($td / $tn), $dtsShift);
+        if ($why !== null) { $refusal = $why; return null; }
+    }
     $tabs = $t + $start + 0.001;
     $prev = $next = null; // [pts, dts|null]
     foreach (($j['packets'] ?? []) as $p) {
@@ -1370,7 +1439,8 @@ function remux_parse_start_info(array $j, float $t): ?array {
             if ($pts > $prev[0] && ($next === null || $pts < $next[0])) $next = [$pts, isset($p['dts_time']) && is_numeric($p['dts_time']) ? (float)$p['dts_time'] : null];
         }
     }
-    $delayOf = static function (array $k) use ($hasB, $fps): float {
+    $delayOf = static function (array $k) use ($hasB, $fps, $delayFix): float {
+        if ($delayFix !== null) return $delayFix;
         if ($k[1] !== null) return max(0.0, $k[0] - $k[1]);
         return ($hasB > 0 && $fps > 0) ? $hasB / $fps : 0.0;
     };
@@ -1385,6 +1455,9 @@ function remux_parse_start_info(array $j, float $t): ?array {
         'offsetPrev' => round($kPrev - $delay, 4),
         'offsetNext' => $next === null ? null : round($kNext - $delayOf($next), 4),
         'startTime' => $start,
+        'reorder' => $repair ? 'fix' : 'none',
+        'dtsShift' => $dtsShift,
+        'tb' => $tb === null ? null : $tb[0] . '/' . $tb[1],
     ];
 }
 
@@ -1394,7 +1467,7 @@ function remux_parse_start_info(array $j, float $t): ?array {
  * null = unknown: the caller must not guess (transcode instead). Idempotent: remux_start_info(prev) returns prev.
  * $wantNext: also look for the next keyframe (one more ffprobe when it is not in the first window).
  * $budget: seconds for the whole lookup (several ffprobe may follow each other under one probe slot); once spent, unknown.
- * @return array{prev:float,next:?float,delay:float,ss:float,offsetPrev:float,offsetNext:?float,startTime:float}|null
+ * @return array{prev:float,next:?float,delay:float,ss:float,offsetPrev:float,offsetNext:?float,startTime:float,reorder:string,dtsShift:int,tb:?string}|null
  */
 function remux_start_info(string $path, float $t, bool $wantNext = false, float $budget = REMUX_LOOKUP_BUDGET): ?array {
     return remux_start_lookup($path, $t, $wantNext, $budget)['info'];
@@ -1403,26 +1476,36 @@ function remux_start_info(string $path, float $t, bool $wantNext = false, float 
 /**
  * remux_start_info() with the reason of an unknown: `failed` = ffprobe did not answer (error, timeout, budget spent:
  * worth asking again), not failed = ffprobe answered and the file has no usable keyframe there (AVI without pts...:
- * the answer will not change, it can be cached).
- * @return array{info:?array{prev:float,next:?float,delay:float,ss:float,offsetPrev:float,offsetNext:?float,startTime:float},failed:bool}
+ * the answer will not change, it can be cached). `refused` = ffprobe answered but the repair of an undeclared reordering
+ * cannot be guaranteed (reason code of remux_reorder_refusal()): permanent for the file too, the player transcodes.
+ * @return array{info:?array{prev:float,next:?float,delay:float,ss:float,offsetPrev:float,offsetNext:?float,startTime:float,reorder:string,dtsShift:int,tb:?string},failed:bool,refused:?string}
  */
 function remux_start_lookup(string $path, float $t, bool $wantNext = false, float $budget = REMUX_LOOKUP_BUDGET): array {
     if ($t < 0) $t = 0.0;
     $deadline = microtime(true) + $budget;
-    $failed = ['info' => null, 'failed' => true];
-    $answered = static fn(?array $info): array => ['info' => $info, 'failed' => false];
+    $failed = ['info' => null, 'failed' => true, 'refused' => null];
+    $answered = static fn(?array $info): array => ['info' => $info, 'failed' => false, 'refused' => null];
+    $refusedWith = static function (string $why) use ($path): array {
+        stream_log('REMUX reorder refused | reason=' . $why . ' | ' . basename($path));
+        return ['info' => null, 'failed' => false, 'refused' => $why];
+    };
     // ffprobe lists packets from the keyframe at or before the seek target, over 13 s. We aim 1 s early so that a
     // start_time of a few ms cannot push the wanted keyframe out of the window. Each call gets what is left of the budget.
+    // -strict:v strict: an SPS that declares no reordering is read at the level's bound, with true dts (see remux_parse_start_info()).
     $run = static function (float $abs, int $win = 13) use ($path, $deadline): ?array {
         $left = $deadline - microtime(true);
         if ($left <= 0.05) return null; // `timeout 0` would mean no timeout at all
-        $cmd = 'timeout ' . sprintf('%.1f', $left) . ' ionice -c 2 -n 0 nice -n 5 ffprobe -v error -select_streams v:0 -read_intervals '
+        $cmd = 'timeout ' . sprintf('%.1f', $left) . ' ionice -c 2 -n 0 nice -n 5 ffprobe -v error -strict:v strict -select_streams v:0 -read_intervals '
             . escapeshellarg(sprintf('%.3f%%+%d', max(0.0, $abs), $win))
-            . ' -show_entries ' . escapeshellarg('format=start_time,format_name:stream=has_b_frames,avg_frame_rate:packet=pts_time,dts_time,flags')
+            . ' -show_entries ' . escapeshellarg('format=start_time,format_name:stream=has_b_frames,avg_frame_rate,time_base:packet=pts_time,dts_time,flags')
             . ' -of json ' . escapeshellarg($path) . ' 2>/dev/null';
         $out = shell_exec($cmd);
         $j = is_string($out) ? json_decode($out, true) : null;
         return is_array($j) && isset($j['format']) ? $j : null; // `{}` or no format = ffprobe did not really answer
+    };
+    $refusal = null;
+    $parse = static function (array $jj, float $tt) use (&$refusal): ?array {
+        return remux_parse_start_info($jj, $tt, $refusal);
     };
     $j = $run($t - 1.0);
     if ($j === null) return $failed;
@@ -1439,20 +1522,22 @@ function remux_start_lookup(string $path, float $t, bool $wantNext = false, floa
         foreach (($jj['packets'] ?? []) as $p) if (isset($p['pts_time']) && is_numeric($p['pts_time'])) $m = max($m, (float)$p['pts_time']);
         return $m;
     };
-    $info = remux_parse_start_info($j, $t);
+    $info = $parse($j, $t);
+    if ($info === null && $refusal !== null) return $refusedWith($refusal);
     if ($info !== null && $info['next'] === null && $reach($j) < $t + $start - 0.05) {
         $win = (int)ceil($t - $info['prev']) + 14;
         if ($win > 130) return $answered(null);
         $j = $run($t - 1.0 + ($start >= 1.0 || $start <= -1.0 ? $start : 0.0), $win);
         if ($j === null) return $failed;
-        $info = remux_parse_start_info($j, $t);
+        $info = $parse($j, $t);
+        if ($info === null && $refusal !== null) return $refusedWith($refusal);
         if ($info !== null && $info['next'] === null && $reach($j) < $t + $start - 0.05) return $answered(null);
     }
     if ($info !== null && $wantNext && $info['next'] === null) {
         // The window started on the previous GOP: aim at the keyframe itself to get a full window after it.
         // The next keyframe can be a whole long GOP away (20 s GOPs exist), as far as the widened window of above.
         $j2 = $run($info['prev'] + $start + 0.01, 45);
-        $i2 = $j2 === null ? null : remux_parse_start_info($j2, $info['prev']);
+        $i2 = $j2 === null ? null : $parse($j2, $info['prev']);
         if ($i2 !== null && $i2['prev'] === $info['prev']) $info = $i2;
     }
     return $answered($info);
@@ -1460,12 +1545,22 @@ function remux_start_lookup(string $path, float $t, bool $wantNext = false, floa
 
 /**
  * ffmpeg command line of a remuxed stream (video copy, audio AAC). $outOpts: extra output options (tests: "-t 3"). $ssSec: `-ss` value from remux_start_info()['ss'],
- * null to start at the beginning of the file.
+ * null to start at the beginning of the file. $startInfo: what remux_start_info() (or the probe cache, from the beginning) said about
+ * this start; it carries the undeclared-reordering repair (dts shift) and the head offset of a stream started at 0.
+ * @param array<string,mixed>|null $startInfo
  */
-function buildRemuxCmd(string $path, int $audioTrack, bool $hasAudio, ?float $ssSec, string $logFile, string $outOpts = '', ?float $audioSs = null): string {
+function buildRemuxCmd(string $path, int $audioTrack, bool $hasAudio, ?float $ssSec, string $logFile, string $outOpts = '', ?float $audioSs = null, ?array $startInfo = null): string {
     // Picture content time 0 at or before the start of the file: the stream starts at the file's first keyframe, no seek.
     if ($audioSs !== null && $audioSs <= 0) $ssSec = null;
     $seek = $ssSec !== null && $ssSec > 0 ? ' -ss ' . escapeshellarg(sprintf('%.3f', $ssSec)) : '';
+    // From the beginning of a file whose picture is delayed by more than 0.1 s (4 frames of a repaired file at 24 i/s: 0.167): the
+    // picture's first dts is negative, make_zero would move picture and sound alike and leave a hole of (delay - 21 ms) at the head
+    // of the sound, which browsers close by playing the sound early (measured 150 ms). Delaying the input by the delay keeps every
+    // timestamp >= 0; the sound is padded with silence by aresample's first_pts=0. Healthy files (<= 0.083 s) keep their command as is.
+    if ($seek === '' && $startInfo !== null && (float)($startInfo['delay'] ?? 0) > 0.1 && (float)($startInfo['offsetPrev'] ?? 0) < 0) {
+        $seek = ' -itsoffset ' . escapeshellarg(sprintf('%.3f', -(float)$startInfo['offsetPrev']));
+    }
+    $dtsShift = ($startInfo['reorder'] ?? 'none') === 'fix' ? (int)($startInfo['dtsShift'] ?? 0) : 0;
     $afFilter = FFMPEG_REMUX_AUDIO_FILTER;
     // config.php may define it empty (no audio filter): phpstan only sees the default value
     $audioFilterArg = $afFilter !== '' ? ' -af ' . escapeshellarg($afFilter) : ''; // @phpstan-ignore notIdentical.alwaysTrue
@@ -1474,7 +1569,7 @@ function buildRemuxCmd(string $path, int $audioTrack, bool $hasAudio, ?float $ss
     // (measured 150 ms). The sound gets its own input, cut where the picture's content time 0 is ($audioSs).
     $audioIn = '';
     $aIn = 0;
-    if ($hasAudio && $seek !== '' && $audioSs !== null && $audioSs > 0) {
+    if ($hasAudio && $seek !== '' && $ssSec !== null && $ssSec > 0 && $audioSs !== null && $audioSs > 0) {
         $audioIn = ' -ss ' . escapeshellarg(sprintf('%.3f', $audioSs)) . ' -thread_queue_size 512 -fflags +genpts+discardcorrupt -i ' . escapeshellarg($path);
         $aIn = 1;
         // Both inputs count from their own -ss; with the picture's first dts at (audioSs - ss) < 0 the muxer's make_zero
@@ -1487,11 +1582,60 @@ function buildRemuxCmd(string $path, int $audioTrack, bool $hasAudio, ?float $ss
         : ' -map 0:v:0 -an';
     // -fps_mode passthrough keeps the original video PTS; -map_chapters -1: a remuxed file must not grow a bin_data
     // chapter track (some Matroska files carry chapters).
-    return buildFfmpegInputArgs($path, $seek)
-        . $audioArgs . ' -dn -map_chapters -1 -c:v copy -fps_mode passthrough'
+    // -strict:v strict (picture input only): H.264 whose SPS declares no reordering is read at the level's bound, so the Matroska
+    // demuxer makes true dts instead of guessing dts = pts (which glued frames together). No effect on files that declare it.
+    // setts: a repaired file would then carry the level's whole delay (15 frames); the shift brings it back to 4. The pts are not touched.
+    return buildFfmpegInputArgs($path, $seek, 'none', ' -strict:v strict')
+        . $audioArgs . ' -dn -map_chapters -1 -c:v copy' . ($dtsShift > 0 ? ' -bsf:v setts=pts=PTS:dts=DTS+' . $dtsShift : '') . ' -fps_mode passthrough'
         . buildFmp4MuxerArgs()
         . ($outOpts !== '' ? ' ' . $outOpts : '')
         . ' -f mp4 -y pipe:1 -loglevel error 2>>' . escapeshellarg($logFile);
+}
+
+/**
+ * Whether a cached probe (probe.php) has to be read again: an H.264 entry written before the current revision of the remux
+ * fields (it would keep an undeclared-reordering file at delay 0, 167 ms out of sync), or one the start lookup never answered.
+ * Mode off asks nothing more of ffprobe. A verdict `none` (no usable keyframe) or `refused` (repair not guaranteed) is final.
+ * @param array<string,mixed> $d
+ */
+function probe_entry_is_stale(array $d, string $remuxMode): bool {
+    if ($remuxMode === 'off' || ($d['videoCodec'] ?? '') !== 'h264') return false;
+    if ((int)($d['remuxRev'] ?? 0) < REMUX_PROBE_REV) return true;
+    return ($d['videoDelay'] ?? null) === null && !in_array($d['startLookup'] ?? '', ['none', 'refused'], true);
+}
+
+/**
+ * What a remuxed stream asked from the beginning (no `start`) needs to know of its file: the delay and head offset (a repaired
+ * file starts with a hole at the head of the sound unless the input is delayed) and the dts shift. Read from the probe cache when
+ * it is current, else one start lookup at 0 (the caller holds no slot: this takes one). Verdict: ok (info), none (no usable
+ * keyframe or not H.264: the command stays what it was), refused (repair not guaranteed: unknown, the player transcodes),
+ * failed (ffprobe did not answer or no slot: the command stays what it was, a healthy file must not pay for a busy disk).
+ * @return array{info:?array<string,mixed>, verdict:string}
+ */
+function remux_zero_start(PDO $db, string $path): array {
+    $mtime = @filemtime($path);
+    try {
+        $q = $db->prepare('SELECT result FROM probe_cache WHERE path = :p AND mtime = :m');
+        $q->execute([':p' => $path, ':m' => $mtime]);
+        $row = $q->fetch();
+    } catch (PDOException $e) { $row = false; }
+    $c = $row ? json_decode((string)$row['result'], true) : null;
+    if (is_array($c) && !probe_entry_is_stale($c, 'on')) {
+        if (($c['videoCodec'] ?? '') !== 'h264') return ['info' => null, 'verdict' => 'none'];
+        if (($c['startLookup'] ?? '') === 'refused') return ['info' => null, 'verdict' => 'refused'];
+        if (is_numeric($c['videoDelay'] ?? null)) {
+            $delay = (float)$c['videoDelay'];
+            return ['info' => ['delay' => $delay, 'offsetPrev' => is_numeric($c['videoOffset0'] ?? null) ? (float)$c['videoOffset0'] : -$delay,
+                               'reorder' => (string)($c['reorder'] ?? 'none'), 'dtsShift' => (int)($c['dtsShift'] ?? 0)], 'verdict' => 'ok'];
+        }
+        return ['info' => null, 'verdict' => 'none'];
+    }
+    $fp = acquireProbeSlot();
+    if (!$fp) return ['info' => null, 'verdict' => 'failed'];
+    try { $r = remux_start_lookup($path, 0.0); } finally { releaseProbeSlot($fp); }
+    if ($r['refused'] !== null) return ['info' => null, 'verdict' => 'refused'];
+    if ($r['failed']) return ['info' => null, 'verdict' => 'failed'];
+    return $r['info'] === null ? ['info' => null, 'verdict' => 'none'] : ['info' => $r['info'], 'verdict' => 'ok'];
 }
 
 /**

@@ -22,25 +22,33 @@ $hasAudio = hasAudioTrack($db, $resolvedPath);
 // Unknown start = no guess: 503, the player's cascade moves on to transcoding.
 $remuxSs = null;
 $remuxAudioSs = null;
+$remuxInfo = null;
+$unknown = static function (string $why) use ($startSec, $resolvedPath): never {
+    stream_log('REMUX start unknown | start=' . $startSec . ' | ' . $why . basename($resolvedPath));
+    http_response_code(503);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['error' => 'remux_start_unknown']);
+    exit;
+};
 if ($startSec > 0) {
     $probeFp = acquireProbeSlot();
-    $remuxInfo = null;
     if ($probeFp) {
         try { $remuxInfo = remux_start_info($resolvedPath, (float)$startSec); } finally { releaseProbeSlot($probeFp); }
     }
-    if ($remuxInfo === null) {
-        stream_log('REMUX start unknown | start=' . $startSec . ' | ' . basename($resolvedPath));
-        http_response_code(503);
-        header('Content-Type: application/json; charset=utf-8');
-        echo json_encode(['error' => 'remux_start_unknown']);
-        exit;
-    }
+    if ($remuxInfo === null) $unknown('');
     $remuxSs = $remuxInfo['ss'];
     $remuxAudioSs = $remuxInfo['offsetPrev'];
+} else {
+    // From the beginning: the probe cache (or one lookup) says whether the file hides its B-frame reordering (the stream then
+    // needs the dts shift and a delayed input) and refuses it when the repair cannot be guaranteed (the player transcodes).
+    $zero = remux_zero_start($db, $resolvedPath);
+    if ($zero['verdict'] === 'refused') $unknown('reorder | ');
+    if ($zero['verdict'] === 'failed') stream_log('REMUX start lookup failed, streaming as is | ' . basename($resolvedPath));
+    $remuxInfo = $zero['info'];
 }
 stream_log('REMUX start | audio=' . $audioTrack . ' hasAudio=' . ($hasAudio ? 'yes' : 'no') . ' start=' . $startSec
-    . ($remuxSs !== null ? ' ss=' . $remuxSs : '') . ' | ' . basename($resolvedPath));
-$cmd = buildRemuxCmd($resolvedPath, $audioTrack, $hasAudio, $remuxSs, $logFile, '', $remuxAudioSs);
+    . ($remuxSs !== null ? ' ss=' . $remuxSs : '') . ($remuxInfo !== null && ($remuxInfo['reorder'] ?? 'none') === 'fix' ? ' reorder=fix shift=' . $remuxInfo['dtsShift'] : '') . ' | ' . basename($resolvedPath));
+$cmd = buildRemuxCmd($resolvedPath, $audioTrack, $hasAudio, $remuxSs, $logFile, '', $remuxAudioSs, $remuxInfo);
 [$slotFp, $queued] = acquireStreamSlot();
 if ($queued) { stream_log('REMUX queued | ' . basename($resolvedPath)); header('X-Stream-Queued: 1'); }
 $shellPid = null;
