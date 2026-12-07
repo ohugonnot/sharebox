@@ -285,7 +285,10 @@ test('remuxEligible: a video starting well after the sound would come out late (
   assert.equal(PlayerSeek.remuxEligible(d(0.007, -0.007), opts), true, 'House: 14 ms is fine');
   assert.equal(PlayerSeek.remuxEligible(d(0, 0.295), opts), true, 'sound later than the picture is kept as is');
   assert.equal(PlayerSeek.remuxEligible(d(0, 0), Object.assign({}, opts, { audioIdx: 3 })), true, 'unknown track: no verdict from this rule');
-  assert.equal(PlayerSeek.remuxEligible(Object.assign({}, H264, { audio: [{ index: 0, start: null }], videoStart: null }), opts), true);
+  assert.equal(PlayerSeek.remuxEligible(Object.assign({}, H264, { audio: [{ index: 0, start: null }], videoStart: null }), opts), false, 'start times unknown: doubtful = transcode');
+  assert.equal(PlayerSeek.remuxEligible(d(null, 0), opts), false, 'video start unknown');
+  assert.equal(PlayerSeek.remuxEligible(d(0, null), opts), false, 'sound start unknown');
+  assert.equal(PlayerSeek.remuxEligible(Object.assign({}, H264, { audio: [] }), opts), true, 'no sound track: nothing to be late against');
 });
 
 test('remuxShouldFallback: three stalls within 60 s', () => {
@@ -296,4 +299,61 @@ test('remuxShouldFallback: three stalls within 60 s', () => {
   assert.equal(f([30000, 90000, 95000], 100000), false, '70 s old does not count');
   assert.equal(f([50000, 90000, 95000], 100000), true);
   assert.equal(f([30000, 39000, 90000, 95000], 100000), false, 'only two within the last 60 s');
+});
+
+test('remuxEligible: Safari iOS (HLS) never remuxes', () => {
+  assert.equal(PlayerSeek.remuxEligible(H264, Object.assign({}, opts, { hls: true })), false);
+  assert.equal(PlayerSeek.remuxEligible(H264, Object.assign({}, opts, { hls: false })), true);
+});
+
+test('pickKeyframe: a forward jump never lands behind the position it jumps from (unknown next = transcode)', () => {
+  // 20 s GOP file, keyframes 0 / 20 / 21 / 41; the server could not find the next keyframe (13 s window): next null.
+  const info = { prev: 21.023, next: null, offsetPrev: 20.9, offsetNext: null };
+  assert.equal(PlayerSeek.pickKeyframe(info, 24), null, 'prev is 3 s behind the position: the +10 would go back');
+  assert.equal(PlayerSeek.pickKeyframe(info, 21.5).which, 'prev', 'half a second behind is the GOP rounding, not a step back');
+  assert.equal(PlayerSeek.pickKeyframe(info, undefined).which, 'prev', 'slider / resume: the previous keyframe, as before');
+  // whatever the position inside the GOP, three +10 in a row never move back
+  const keys = [0, 20, 21, 41, 46, 48, 68];
+  let pos = 22;
+  for (let i = 0; i < 3; i++) {
+    const target = pos + 10;
+    const prev = keys.filter((k) => k <= target).pop();
+    const next = keys.find((k) => k > target);
+    const pick = PlayerSeek.pickKeyframe({ prev, next: next === undefined ? null : next, offsetPrev: prev, offsetNext: next === undefined ? null : next }, pos);
+    const start = pick === null ? target : pick.start;   // null = the player transcodes from target
+    assert.ok(start >= pos - 1, 'jump ' + i + ' from ' + pos + ' started at ' + start);
+    pos = start;
+  }
+});
+
+test('waitOffset: while the keyframe is asked, the position shown stays the asked time whatever the old stream says', () => {
+  assert.equal(PlayerSeek.waitOffset(60, 12.5) + 12.5, 60);
+  assert.equal(PlayerSeek.waitOffset(60, 0) + 0, 60);
+  assert.equal(PlayerSeek.waitOffset(60, NaN), 60);
+  assert.equal(PlayerSeek.waitOffset(60, undefined), 60);
+});
+
+test('shouldDropCommit: a seek is dropped on a paused player, except while a remux start is waiting for its keyframe', () => {
+  assert.equal(PlayerSeek.shouldDropCommit(true, false), true, 'the viewer paused');
+  assert.equal(PlayerSeek.shouldDropCommit(true, true), false, 'paused by the player itself during the keyframe request');
+  assert.equal(PlayerSeek.shouldDropCommit(false, false), false);
+  assert.equal(PlayerSeek.shouldDropCommit(false, true), false);
+});
+
+// Wiring of the player's IIFE (not loadable under node): guards on the source, the browser run proves the behaviour.
+const SRC = require('node:fs').readFileSync(path.join(__dirname, '..', '..', 'player.js'), 'utf8');
+const body = (name) => { const i = SRC.indexOf('function ' + name + '('); assert.ok(i > 0, name); const j = SRC.indexOf('\n    function ', i + 10); return SRC.slice(i, j > 0 ? j : i + 3000); };
+test('player wiring: remux wait, stall counters, start time stamp, stale seek origin, subtitle return', () => {
+  assert.match(body('startRemux'), /S\.remuxWait = true/);
+  assert.match(body('startRemux'), /PlayerSeek\.waitOffset\(/);
+  assert.match(body('commitSeek'), /PlayerSeek\.shouldDropCommit\(player\.paused, S\.remuxWait\)/);
+  assert.match(body('loadSource'), /S\.remuxWait = false/);
+  assert.match(body('remuxToTranscode'), /S\.remuxWait = false/);
+  assert.match(body('remuxToTranscode'), /S\.stallCount = 0/);
+  assert.match(body('remuxToTranscode'), /S\.remuxStalls = \[\]/);
+  assert.match(body('loadSource'), /S\.lastStartAt = Date\.now\(\)/);
+  assert.doesNotMatch(body('startRemux'), /lastStartAt/);
+  assert.match(body('startStream'), /S\.seekFrom = null/);
+  assert.match(body('remuxPossible'), /hls: useHLS/);
+  assert.match(SRC, /S\.preBurnMode/);
 });

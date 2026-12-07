@@ -53,8 +53,17 @@ var PlayerSeek = (function() {
         if (!info || typeof info.prev !== 'number') return null;
         var useNext = typeof forwardFrom === 'number' && typeof info.next === 'number' && typeof info.offsetNext === 'number'
             && info.prev <= forwardFrom + 0.5;
-        return useNext ? {start: info.next, offset: info.offsetNext, which: 'next'} : {start: info.prev, offset: info.offsetPrev, which: 'prev'};
+        var pick = useNext ? {start: info.next, offset: info.offsetNext, which: 'next'} : {start: info.prev, offset: info.offsetPrev, which: 'prev'};
+        // A forward jump must not go back: the next keyframe is unknown (a GOP longer than the server's window) and the
+        // previous one is behind the position we jump from. null = the caller transcodes from the asked time instead.
+        if (typeof forwardFrom === 'number' && pick.start < forwardFrom - 1.0) return null;
+        return pick;
     }
+    // Remux start waiting for its keyframe: the old stream is paused but keeps its currentTime, so the player's
+    // offset is chosen to make realTime() (offset + currentTime) equal the asked time t until the answer comes.
+    function waitOffset(t, currentTime) { return t - (typeof currentTime === 'number' && isFinite(currentTime) ? currentTime : 0); }
+    // A seek that fires on a paused player is dropped (the viewer paused), except when the player paused itself to wait for a keyframe.
+    function shouldDropCommit(paused, remuxWait) { return !!paused && !remuxWait; }
     // Can the remux carry this file? H.264 8-bit 4:2:0 (browsers refuse Hi10P/4:2:2/4:4:4), a known video delay,
     // source bitrate under the ceiling, no burnt-in subtitle, no video filter. Anything else transcodes.
     function remuxEligible(d, o) {
@@ -62,12 +71,13 @@ var PlayerSeek = (function() {
         if (!d || typeof d.videoCodec !== 'string' || d.videoCodec.toLowerCase() !== 'h264') return false;
         if (['yuv420p', 'yuvj420p'].indexOf(d.pixFmt || '') === -1) return false;
         if (/10|4:2:2|4:4:4|422|444/.test(d.profile || '')) return false;
+        if (o.hls) return false; // Safari iOS plays HLS: a fragmented MP4 without Range is cut there
         if (typeof d.videoDelay !== 'number') return false;
         if (['smpte2084', 'arib-std-b67', 'smpte428'].indexOf(d.colorTransfer || '') !== -1) return false;
         // Stream copy re-bases the video track on its own first dts: a video that starts later than the sound
         // (dts of its first frame = start - delay) would come out late by the difference. Measured: 125 ms.
         var a = (d.audio || [])[o.audioIdx || 0];
-        if (a && typeof a.start === 'number' && typeof d.videoStart === 'number' && (d.videoStart - d.videoDelay) - a.start > 0.04) return false;
+        if (a && (typeof a.start !== 'number' || typeof d.videoStart !== 'number' || (d.videoStart - d.videoDelay) - a.start > 0.04)) return false;
         if (o.maxKbps > 0 && (typeof d.bitrate !== 'number' || d.bitrate <= 0 || d.bitrate > o.maxKbps)) return false;
         if (o.burnSub >= 0) return false;
         if (o.filter && o.filter !== 'none') return false;
@@ -79,7 +89,7 @@ var PlayerSeek = (function() {
         return recent.length >= 3;
     }
     return { createCoalescer: createCoalescer, clampTarget: clampTarget, relativeTarget: relativeTarget,
-             resolveRemux: resolveRemux, pickKeyframe: pickKeyframe, remuxEligible: remuxEligible, remuxShouldFallback: remuxShouldFallback };
+             resolveRemux: resolveRemux, pickKeyframe: pickKeyframe, waitOffset: waitOffset, shouldDropCommit: shouldDropCommit, remuxEligible: remuxEligible, remuxShouldFallback: remuxShouldFallback };
 })();
 if (typeof module === 'object' && module.exports) module.exports = PlayerSeek;
 // ?remux=1|0 in the URL writes the opt-in flag (to switch it on a phone without a console).
@@ -189,7 +199,7 @@ function plog(tag, msg, data) {
         dragging: false, seekPending: false, rafPending: false,
         hasFailed: false, stallCount: 0, failRetries: 0,
         videoHeight: 0, startGen: 0,
-        keyframeAbort: null, remuxStalls: [], seekFrom: null, lastStartAt: 0,
+        keyframeAbort: null, remuxStalls: [], seekFrom: null, lastStartAt: 0, remuxWait: false, preBurnMode: '',
         // timers
         fsHideTimer: null, videoWidthTimer: null,
         failRetryTimer: null, stallTimer: null, stallInterval: null,
@@ -469,11 +479,14 @@ function plog(tag, msg, data) {
 
     // Remux is possible here: switched on (server mode + sb_remux) and the probe says the file can be copied.
     function remuxPossible(d) {
-        return REMUX_ENABLED && PlayerSeek.remuxEligible(d, {maxKbps: REMUX_MAX_KBPS, burnSub: S.burnSub, filter: S.filter, audioIdx: S.audioIdx});
+        return REMUX_ENABLED && PlayerSeek.remuxEligible(d, {maxKbps: REMUX_MAX_KBPS, burnSub: S.burnSub, filter: S.filter, audioIdx: S.audioIdx, hls: useHLS});
     }
     // Last step of every start: point the <video> at the stream.
     function loadSource(mode, urlStart) {
         S.hasFailed = false;
+        S.remuxWait = false;
+        S.lastStartAt = Date.now(); // the stream request starts here, not when the keyframe was asked
+        
         clearTimeout(S.videoWidthTimer);
         Subs.resetIdx();
         lockSize();
@@ -487,6 +500,7 @@ function plog(tag, msg, data) {
     function remuxToTranscode(pos, why) {
         plog('STREAM', 'remux → transcode (' + why + ') at ' + pos.toFixed(1));
         S.step = S.confirmed = 'transcode';
+        S.remuxWait = false; S.stallCount = 0; S.remuxStalls = []; // the transcode has its own, longer stall timeouts
         sendTelemetry('mode_cascade', {mode: 'transcode', extra: {from: 'remux', reason: why}});
         hint.textContent = 'Transcodage en cours...'; hint.className = 'player-hint transcoding';
         updateModeUI();
@@ -501,7 +515,10 @@ function plog(tag, msg, data) {
             loadSource('remux', 0);
             return;
         }
-        S.offset = t; // provisional, only for the display until the answer
+        // Provisional, only until the answer: the old stream is paused and keeps its currentTime, so the offset makes
+        // realTime() read t (bar, counter, resume position, a +10 pressed meanwhile).
+        S.offset = PlayerSeek.waitOffset(t, player.currentTime);
+        S.remuxWait = true;
         try { player.pause(); } catch (e) {}
         var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         S.keyframeAbort = ctrl;
@@ -528,6 +545,7 @@ function plog(tag, msg, data) {
         seekCo.cancel(); S.seekPending = false;
         clearTimeout(S.failRetryTimer);
         var gen = ++S.startGen;
+        S.remuxWait = false; S.seekFrom = null; // startRemux raises the wait again; the chain of jumps ends with this start
         if (S.keyframeAbort) { try { S.keyframeAbort.abort(); } catch (e) {} S.keyframeAbort = null; }
         var mode = S.confirmed || S.step;
         if (mode === 'transcode') warnUHDTranscode();
@@ -536,7 +554,6 @@ function plog(tag, msg, data) {
         firstPlayingEmitted = false;
         clearStallWatchdog();
         watchMarked = false;
-        S.lastStartAt = Date.now();
         // En mode natif, le navigateur gère le seek via player.currentTime (pas de &start= dans l'URL)
         if (mode === 'native' && resumeAt > 0) {
             plog('STREAM', 'native seek via currentTime → ' + resumeAt.toFixed(1));
@@ -857,6 +874,12 @@ function plog(tag, msg, data) {
             this.cues = []; this._idx = 0; S.burnSub = -1;
             if (this._div) this._div.innerHTML = '';
             this._syncTrack();
+            // Burning a picture subtitle forces the transcode: remember a remux to bring it back when the burn ends.
+            if (idx >= 0 && this.types[idx] === 'image' && !wasBurning) S.preBurnMode = S.confirmed || S.step;
+            if (wasBurning && !(idx >= 0 && this.types[idx] === 'image')) {
+                if (S.preBurnMode === 'remux' && probeData && remuxPossible(probeData)) S.step = S.confirmed = 'remux';
+                S.preBurnMode = '';
+            }
             if (idx >= 0 && this.types[idx] === 'image') {
                 S.burnSub = idx; S.confirmed = S.step = 'transcode';
                 hint.textContent = 'Transcodage avec sous-titres...'; hint.className = 'player-hint transcoding';
@@ -1019,6 +1042,7 @@ function plog(tag, msg, data) {
         if (isNative) {
             seekCo.cancel();
             S.offset = 0; // safety: ensure no stale offset from an earlier unconfirmed seek
+            S.seekFrom = null;
             S.seekPending = false; player.currentTime = t; hint.textContent = '';
             Subs.resetIdx(); Subs._syncTrack();
         } else {
@@ -1028,7 +1052,7 @@ function plog(tag, msg, data) {
         }
     }
     function commitSeek(t) {
-        if (player.paused) { S.seekPending = false; hint.textContent = ''; return; }
+        if (PlayerSeek.shouldDropCommit(player.paused, S.remuxWait)) { S.seekPending = false; hint.textContent = ''; return; }
         var from = S.seekFrom; S.seekFrom = null;
         S.failRetries = 0; startStream(t, {forwardFrom: from === null ? undefined : from}); S.seekPending = false;
         hint.textContent = 'Chargement \u00E0 ' + fmtTime(t) + '...'; hint.className = 'player-hint';
@@ -1671,6 +1695,7 @@ function plog(tag, msg, data) {
         updateModeUI();
         modeBtn.addEventListener('click', function() {
             var pos = playPos(), m = S.confirmed || S.step;
+            S.preBurnMode = ''; // an explicit choice of the viewer
             // Cycle : native → [remux si MKV+activé] → x264-480p → x264-720p → x264-1080p → native
             var allQ = [480, 576, 720, 1080].filter(function(q) { return q <= (S.videoHeight || 1080); });
             var probeNative = probeData ? chooseModeFromProbe(probeData) === 'native' : true;
