@@ -71,7 +71,7 @@ function createPlayer(opts = {}) {
     const rec = { url: u, init };
     fetches.push(rec);
     return new Promise((resolve, reject) => {
-      rec.resolve = (body, status = 200) => resolve({ ok: status >= 200 && status < 300, status, json: async () => body, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
+      rec.resolve = (body, status = 200, headers = {}) => resolve({ ok: status >= 200 && status < 300, status, headers: { get: (k) => (String(k).toLowerCase() in headers ? headers[String(k).toLowerCase()] : null) }, json: async () => body, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
       rec.reject = (e) => reject(e || new Error('network'));
       if (init && init.signal) init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
       // Auto answers (everything but the player's own keyframe / probe requests)

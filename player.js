@@ -846,6 +846,7 @@ function plog(tag, msg, data) {
     player.addEventListener('play', function() { if (S.remuxWait) S.waitPlayed = true; });
 
     // ── Module sous-titres ────────────────────────────────────────────────────
+    var SUBS_BUSY_BUDGET_MS = 40 * 60 * 1000; // as long as the longest pre-cache (huge files)
     var Subs = {
         cues: [], types: [], urls: [],
         _div: null, _divTop: null, _idx: 0, _gen: 0, _track: null, _trackUrl: null,
@@ -919,8 +920,10 @@ function plog(tag, msg, data) {
                 this._divTop.innerHTML = this._renderCueHtml(topTxt);
             }
         },
-        load: function(idx) {
-            this._emptyRetries = 0;
+        // isRetry: called by our own timer (same track): the counters go on; a user's choice starts them again.
+        load: function(idx, isRetry) {
+            if (!isRetry) { this._emptyRetries = 0; this._busyWaited = 0; }
+            if (/^Chargement des sous-titres/.test(hint.textContent)) hint.textContent = '';
             plog('SUBS', 'load idx=' + idx + ' type=' + (this.types[idx]||'off') + ' wasBurning=' + (S.burnSub >= 0));
             var gen = ++this._gen;
             var wasBurning = S.burnSub >= 0, pos = playPos();
@@ -942,41 +945,43 @@ function plog(tag, msg, data) {
                 var self = this;
                 // Le pré-cache background (lancé au probe) a probablement déjà rempli le cache
                 // Si pas encore prêt, le serveur fait l'extraction complète (~30-50s sur gros fichiers)
+                var giveUp = function() {
+                    hint.textContent = 'Sous-titres indisponibles'; hint.className = 'player-hint error';
+                    setTimeout(function() { if (hint.textContent === 'Sous-titres indisponibles') hint.textContent = ''; }, 4000);
+                };
+                if (!isRetry) { hint.textContent = 'Chargement des sous-titres\u2026'; hint.className = 'player-hint'; }
                 fetch(this.urls[idx], {credentials:'same-origin'})
                     .then(function(r) {
                         // 503 + Retry-After: the server is still reading the file for all the tracks (pre-cache): ask again
-                        if (r.status === 503) return {busy: true};
-                        if (!r.ok) throw new Error('HTTP ' + r.status);
+                        if (r.status === 503) {
+                            var ra = parseInt(r.headers && r.headers.get ? r.headers.get('Retry-After') : '', 10);
+                            return {busy: true, wait: (ra > 0 ? Math.min(ra, 60) : 4) * 1000};
+                        }
+                        if (!r.ok) return {failed: true};
                         return r.text();
                     })
                     .then(function(t) {
                         if (gen !== self._gen) { plog('SUBS', 'DISCARDED: gen=' + gen + ' current=' + self._gen); return; }
+                        if (t && t.failed) { giveUp(); return; }
                         if (t && t.busy) {
-                            self._busyRetries = (self._busyRetries || 0) + 1;
-                            if (self._busyRetries > 12) {
-                                hint.textContent = 'Sous-titres indisponibles'; hint.className = 'player-hint error';
-                                setTimeout(function() { if (hint.textContent === 'Sous-titres indisponibles') hint.textContent = ''; }, 4000);
-                                return;
-                            }
-                            hint.textContent = 'Chargement des sous-titres\u2026'; hint.className = 'player-hint';
-                            setTimeout(function() { if (gen === self._gen) self.load(idx); }, 4000);
+                            // A time budget (the longest pre-cache of a huge file lasts 40 min), not a count of tries
+                            self._busyWaited = (self._busyWaited || 0) + t.wait;
+                            if (self._busyWaited > SUBS_BUSY_BUDGET_MS) { giveUp(); return; }
+                            hint.textContent = self._busyWaited > 30000 ? 'Chargement des sous-titres\u2026 (long sur un gros fichier)' : 'Chargement des sous-titres\u2026';
+                            hint.className = 'player-hint';
+                            setTimeout(function() { if (gen === self._gen) self.load(idx, true); }, t.wait);
                             return;
                         }
-                        self._busyRetries = 0;
                         if (!t || !t.trim()) {
                             self._emptyRetries = (self._emptyRetries || 0) + 1;
                             plog('SUBS', 'empty VTT response #' + self._emptyRetries + ' — server may still be extracting');
-                            if (self._emptyRetries >= 5) {
-                                hint.textContent = 'Sous-titres indisponibles'; hint.className = 'player-hint error';
-                                setTimeout(function() { if (hint.textContent === 'Sous-titres indisponibles') hint.textContent = ''; }, 4000);
-                                return;
-                            }
+                            if (self._emptyRetries >= 5) { giveUp(); return; }
                             hint.textContent = 'Extraction des sous-titres... (' + self._emptyRetries + '/5)'; hint.className = 'player-hint';
-                            setTimeout(function() { if (gen === self._gen) self.load(idx); }, 5000);
+                            setTimeout(function() { if (gen === self._gen) self.load(idx, true); }, 5000);
                             return;
                         }
                         self._emptyRetries = 0;
-                        if (hint.textContent === 'Chargement des sous-titres\u2026') hint.textContent = '';
+                        if (/^Chargement des sous-titres/.test(hint.textContent)) hint.textContent = '';
                         self.cues = parseVTT(t);
                         self._idx = self._find(realTime());
                         self._syncTrack();
@@ -985,6 +990,10 @@ function plog(tag, msg, data) {
                     .catch(function(e) { plog('SUBS', 'fetch error: ' + e); });
             } else {
                 if (wasBurning) startStream(pos);
+                if (idx >= 0 && this.types[idx] === 'unknown') {
+                    hint.textContent = 'Sous-titres non pris en charge'; hint.className = 'player-hint error';
+                    setTimeout(function() { if (hint.textContent === 'Sous-titres non pris en charge') hint.textContent = ''; }, 4000);
+                }
             }
         },
         initOverlay: function() {
@@ -1344,7 +1353,7 @@ function plog(tag, msg, data) {
                 var prefSubs = lsGet('pref_subs', 'off');
                 if (prefSubs && prefSubs !== 'off') {
                     for (var si = 0; si < d.subtitles.length; si++) {
-                        if (normLang(d.subtitles[si].lang) === normLang(prefSubs)) {
+                        if (d.subtitles[si].type !== 'unknown' && normLang(d.subtitles[si].lang) === normLang(prefSubs)) {
                             selSub.value = si; Subs.load(si); break;
                         }
                     }

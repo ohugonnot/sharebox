@@ -375,14 +375,92 @@ test('subtitles: a 503 (pre-cache still running) shows "Chargement des sous-titr
   assert.match(p.els['hint'].querySelector('.player-hint-text').textContent, /^(?!.*Chargement des sous-titres)/, 'message gone');
 });
 
-test('subtitles: after many 503 the player gives up with a message', async () => {
-  const probe = Object.assign({}, PROBE_H264, { subtitles: [{ index: 0, type: 'text', label: 'FR', lang: 'fr', codec: 'subrip' }] });
-  const p = createPlayer({ manualFetch: /subtitle=/ }); await p.answerProbe(probe); await p.tick(10);
-  await p.playing(120);
-  const sub = p.select('subtitle');
-  sub.value = '0'; sub.dispatch('change'); await p.flush();
-  for (let i = 0; i < 30; i++) { const r = p.fetches.filter((f) => /subtitle=0/.test(f.url)); r[r.length - 1].resolve('', 503); await p.flush(); await p.tick(5000); }
-  assert.ok(p.fetches.filter((f) => /subtitle=0/.test(f.url)).length <= 14, 'bounded retries');
+const SUBS2 = Object.assign({}, PROBE_H264, { subtitles: [
+  { index: 0, type: 'text', label: 'FR', lang: 'fr', codec: 'subrip' },
+  { index: 1, type: 'text', label: 'EN', lang: 'en', codec: 'subrip' },
+  { index: 2, type: 'unknown', label: 'FRE (non pris en charge)', lang: 'fr', codec: null }] });
+const hintOf = (p) => p.els['hint'].querySelector('.player-hint-text').textContent;
+const subReqs = (p, n) => p.fetches.filter((f) => new RegExp('subtitle=' + n + '$').test(f.url));
+async function subsSetup(probe, storage) {
+  const p = createPlayer({ manualFetch: /subtitle=/, storage }); await p.answerProbe(probe || SUBS2); await p.tick(10); await p.playing(120);
+  return p;
+}
+async function choose(p, v) { const sub = p.select('subtitle'); sub.value = String(v); sub.dispatch('change'); await p.flush(); }
+
+test('subtitles: the loading message is shown as soon as the file is asked for', async () => {
+  const p = await subsSetup(); await choose(p, 0);
+  assert.match(hintOf(p), /Chargement des sous-titres/);
+});
+
+test('subtitles: Retry-After is respected', async () => {
+  const p = await subsSetup(); await choose(p, 0);
+  subReqs(p, 0)[0].resolve('', 503, { 'retry-after': '10' }); await p.flush();
+  await p.tick(9000); assert.equal(subReqs(p, 0).length, 1, 'not before Retry-After');
+  await p.tick(1500); assert.equal(subReqs(p, 0).length, 2);
+});
+
+test('subtitles: the wait is a time budget (40 min), not a few tries; a long wait says the file is big', async () => {
+  const p = await subsSetup(); await choose(p, 0);
+  let n = 0, last = '';
+  for (; n < 200; n++) {
+    const r = subReqs(p, 0); if (r.length <= n) break;
+    r[n].resolve('', 503, { 'retry-after': '30' }); await p.flush(); last = hintOf(p);
+    if (n === 3) assert.match(hintOf(p), /Chargement des sous-titres/);
+    if (n === 4) assert.match(hintOf(p), /gros fichier/, 'after ~30 s: says it is long');
+    await p.tick(30100);
+  }
+  assert.ok(n >= 70 && n <= 90, 'about 40 minutes of waiting, got ' + n + ' requests');
+  assert.equal(last, 'Sous-titres indisponibles');
+});
+
+test('subtitles: the wait spent on one track is not charged to the next one', async () => {
+  const p = await subsSetup(); await choose(p, 0);
+  for (let n = 0; n < 41; n++) { const r = subReqs(p, 0); if (r.length <= n) break; r[n].resolve('', 503, { 'retry-after': '60' }); await p.flush(); await p.tick(60100); }
+  await choose(p, 1);
+  subReqs(p, 1)[0].resolve('', 503, { 'retry-after': '4' }); await p.flush();
+  assert.match(hintOf(p), /Chargement/, 'not given up');
+  await p.tick(4100);
+  assert.equal(subReqs(p, 1).length, 2, 'track 1 starts with a whole budget');
+});
+
+test('subtitles: switching the subtitles off removes the loading message', async () => {
+  const p = await subsSetup(); await choose(p, 0);
+  subReqs(p, 0)[0].resolve('', 503); await p.flush();
+  assert.match(hintOf(p), /Chargement/);
+  await choose(p, -1);
+  assert.doesNotMatch(hintOf(p), /Chargement/);
+});
+
+test('subtitles: empty answers are retried 5 times at most, the count is not reset by each retry', async () => {
+  const p = await subsSetup(); await choose(p, 0);
+  let last = '';
+  for (let i = 0; i < 20; i++) { const r = subReqs(p, 0); if (r.length <= i) break; r[i].resolve('', 200); await p.flush(); last = hintOf(p); await p.tick(5100); }
+  assert.ok(subReqs(p, 0).length <= 5, 'requests: ' + subReqs(p, 0).length);
+  assert.equal(last, 'Sous-titres indisponibles');
+});
+
+test('subtitles: a server error (extraction failed) says so instead of staying on "Chargement"', async () => {
+  const p = await subsSetup(); await choose(p, 0);
+  subReqs(p, 0)[0].resolve('', 500); await p.flush();
+  assert.equal(hintOf(p), 'Sous-titres indisponibles');
+});
+
+test('subtitles: an unsupported track asks nothing and says it is not supported', async () => {
+  const p = await subsSetup(); const before = p.fetches.length;
+  await choose(p, 2); await p.tick(1000);
+  assert.equal(p.fetches.filter((f) => /subtitle=/.test(f.url)).length, 0);
+  assert.equal(hintOf(p), 'Sous-titres non pris en charge');
+  assert.equal(p.fetches.length, before);
+});
+
+test('subtitles: pref_subs never picks an unsupported track', async () => {
+  const probe = Object.assign({}, PROBE_H264, { subtitles: [
+    { index: 0, type: 'unknown', label: 'FRE (non pris en charge)', lang: 'fr', codec: null },
+    { index: 1, type: 'text', label: 'FR', lang: 'fr', codec: 'subrip' }] });
+  const p = await subsSetup(probe, { pref_subs: 'fr' });
+  assert.equal(subReqs(p, 0).length, 0);
+  assert.equal(subReqs(p, 1).length, 1);
+  assert.equal(String(p.select('subtitle').value), '1');
 });
 
 test('next-episode preload asks for the probe without the subtitle pre-cache', async () => {
