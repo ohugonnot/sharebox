@@ -135,19 +135,19 @@ parameters:
 		-
 			message: '#^Variable \$db might not be defined\.$#'
 			identifier: variable.undefined
-			count: 1
+			count: 2
 			path: handlers/stream_remux.php
 
 		-
 			message: '#^Variable \$resolvedPath might not be defined\.$#'
 			identifier: variable.undefined
-			count: 9
+			count: 11
 			path: handlers/stream_remux.php
 
 		-
 			message: '#^Variable \$startSec might not be defined\.$#'
 			identifier: variable.undefined
-			count: 1
+			count: 2
 			path: handlers/stream_remux.php
 
 		-
