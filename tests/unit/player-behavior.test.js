@@ -495,3 +495,16 @@ test('next-episode preload asks for the probe without the subtitle pre-cache', a
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'player.js'), 'utf8');
   assert.match(src, /'probe=1&noprecache=1'|probe=1\&noprecache=1/);
 });
+
+// A repaired H.264 (undeclared reordering) is announced with a four frames delay (0.167 s at 24 i/s) and the extra fields
+// reorder/dtsShift/tb: the player takes the delay as it takes any other, offset = prev - delay, nothing else changes.
+test('a 0.167 s delay (repaired reordering) sets the offset and keeps the displayed position right while waiting', async () => {
+  const p = await started();
+  await p.playing(120);
+  await jumpTo(p, 0.5);                                                    // 60 s
+  await answerKeyframe(p, { ok: true, prev: 60, next: 70, delay: 0.167, offsetPrev: 60 - 0.167, offsetNext: 70 - 0.167, ss: 60.136, reorder: 'fix', dtsShift: 458, tb: '1/1000' });
+  assert.match(lastSrc(p), /stream=remux.*start=60\.000/);
+  assert.ok(Math.abs(p.state().offset - (60 - 0.167)) < 1e-6, 'offset = keyframe - delay');
+  await p.playing(120);
+  assert.ok(Math.abs(p.state().realTime - (p.state().offset + p.video.currentTime)) < 1e-6, 'position = offset + media time');
+});
