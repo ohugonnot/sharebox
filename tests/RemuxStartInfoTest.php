@@ -294,12 +294,47 @@ class RemuxStartInfoTest extends TestCase
         $this->assertStringContainsString($reason, (string)$why);
     }
 
-    public function testFilesNotRepairedAreNeverRefusedForTheirCadence(): void
+    /** A Matroska H.264 that declares its depth (D <= 4, not repaired), the usual x264 one: 25 i/s, I P B B B, depth 2. */
+    private function declared(int $D = 2): array
     {
-        // variable cadence outside the repair mode: behaviour kept (no refusal, no repair)
-        $j = $this->mkv(0.0);
-        $j['streams'][0]['avg_frame_rate'] = '0/0';
-        $this->assertNotNull(remux_parse_start_info($j, 15.0));
+        return $this->nobr($D, 25, 1, '1/1000', 300, 20.0);
+    }
+
+    public function testDeclaredMatroskaIsLeftAloneWhenItsCadenceAndDepthAddUp(): void
+    {
+        $i = remux_parse_start_info($this->declared(), 5.0, $why);
+        $this->assertNotNull($i, (string)$why);
+        $this->assertSame('none', $i['reorder']);
+        $j = $this->declared();
+        $j['streams'][0]['avg_frame_rate'] = '0/0';   // unknown cadence outside the repair mode: nothing to compare with, kept
+        $this->assertNotNull(remux_parse_start_info($j, 5.0));
+    }
+
+    public function testInterlacedFileAnnouncedAtFieldRateIsRefusedWhateverItsDepth(): void
+    {
+        // 1080i announced 50 i/s whose packets come at 25 i/s (Paul Taylor class): the delay computed from the announced
+        // cadence is wrong by 360 ms and so are picture and sound. Unknown: transcode.
+        $j = $this->declared();
+        $j['streams'][0]['avg_frame_rate'] = '50/1';
+        $this->assertNull(remux_parse_start_info($j, 5.0, $why));
+        $this->assertSame('cadence', $why);
+    }
+
+    public function testDepthAboveTheDeclaredOneIsRefusedWhateverTheDeclaredValue(): void
+    {
+        // the SPS says D = 4 (or less) and the packets need 6: the delay would be short
+        $j = $this->nobr(4, 25, 1, '1/1000', 300, 20.0, 'matroska,webm', 'pyr16');   // depth 4 on D = 4: fine
+        $this->assertNotNull(remux_parse_start_info($j, 5.0, $why), (string)$why);
+        $j = $this->nobr(3, 25, 1, '1/1000', 300, 20.0, 'matroska,webm', 'pyr16');   // depth 4 on D = 3: lying SPS
+        $this->assertNull(remux_parse_start_info($j, 5.0, $why));
+        $this->assertSame('depth', $why);
+    }
+
+    public function testMp4IsNeverRefusedByTheseGuards(): void
+    {
+        $j = $this->nobr(3, 25, 1, '1/1000', 300, 20.0, 'mov,mp4,m4a,3gp,3g2,mj2', 'pyr16');
+        $j['streams'][0]['avg_frame_rate'] = '50/1';
+        $this->assertNotNull(remux_parse_start_info($j, 5.0), 'MP4 stores its dts: not concerned');
     }
 
     public function testStartLookupAsksFfprobeInStrictModeWithTheTimeBase(): void

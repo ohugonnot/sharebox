@@ -156,6 +156,15 @@ class FfmpegBuildersTest extends TestCase
         $this->assertStringContainsString("-itsoffset '0.236'", $cmd);
     }
 
+    public function testNoStartOffsetWhenThePictureStartsAfterContentZero(): void
+    {
+        // first keyframe at 0.3 s: offsetPrev (0.3 - 0.167) is positive, nothing negative to delay away
+        $info = $this->fixInfo(0.133);
+        $cmd = buildRemuxCmd('/m/a.mkv', 0, true, null, '/tmp/x.log', '', null, $info);
+        $this->assertStringNotContainsString('-itsoffset', $cmd);
+        $this->assertStringContainsString('setts=pts=PTS:dts=DTS+458', $cmd, 'the repair itself does not depend on the head offset');
+    }
+
     // ── buildFmp4MuxerArgs ──────────────────────────────────────────────
 
     public function testFmp4MuxerHasFragmentFlags(): void

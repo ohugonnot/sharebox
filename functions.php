@@ -1332,37 +1332,41 @@ function remux_seek_margin(string $formatName, int $hasBFrames): float {
 }
 
 /**
- * Why a Matroska file that hides its B-frame reordering cannot be repaired on this window, or null when it can.
- * Only called in repair mode (has_b_frames, read in strict mode, above REMUX_REORDER_TARGET). The repair shifts every dts by
- * $shift ticks; it holds if no packet's pts falls below the shifted dts the demuxer will invent for it (the sorted pts,
- * delayed by D packets), which is what the checks below prove on the probed window.
+ * Why the delay of a Matroska H.264 cannot be trusted on this window, or null when it can. Two checks hold for every Matroska
+ * file, the third only in repair mode ($repair: has_b_frames read in strict mode above REMUX_REORDER_TARGET, the dts shifted by
+ * $shift ticks): the median interval between the sorted pts must match the announced cadence (1080i announced 50 i/s whose
+ * packets come at 25 i/s computes a delay 360 ms off), and the depth measured on the window (largest gap between decode rank and
+ * display rank) must not exceed the declared D (an SPS that lies); in repair mode also stay under REMUX_REORDER_TARGET and prove,
+ * by simulating the dts the demuxer will invent (sorted pts delayed by D packets, plus the shift), that none passes its pts.
  * @param list<array<string,mixed>> $packets in decode order
- * @return string|null reason code: cadence | window | timebase | depth | sim (fps and timebase are checked by remux_parse_start_info())
+ * @return string|null reason code: cadence | window | timebase | depth | sim (fps and timebase of a repair are checked by remux_parse_start_info())
  */
-function remux_reorder_refusal(array $packets, int $D, int $fn, int $fd, int $tickRate, int $shift): ?string {
-    $fps = $fd > 0 && $fn > 0 ? $fn / $fd : 0.0;   // the caller has refused an absent or out-of-range cadence already
-    if ($fps <= 0.0) return 'fps';
-    if ($tickRate <= 0) return 'timebase';
+function remux_reorder_refusal(array $packets, int $D, int $fn, int $fd, int $tickRate, int $shift, bool $repair = true): ?string {
+    $fps = $fd > 0 && $fn > 0 ? $fn / $fd : 0.0;   // the caller has refused an absent or out-of-range cadence of a repair already
+    if ($repair && $fps <= 0.0) return 'fps';
+    if ($repair && $tickRate <= 0) return 'timebase';
     $pts = [];
     foreach ($packets as $p) {
         if (!isset($p['pts_time']) || !is_numeric($p['pts_time'])) continue;
-        $pts[] = (int)round((float)$p['pts_time'] * $tickRate);
+        $pts[] = $repair ? (int)round((float)$p['pts_time'] * $tickRate) : (int)round((float)$p['pts_time'] * 1000000);   // ticks / microseconds
     }
     $n = count($pts);
-    if ($n < 8) return 'window';
+    if ($n < 8) return $repair ? 'window' : null;
+    $unit = $repair ? $tickRate : 1000000;
     $sorted = $pts;
     sort($sorted);
-    $gaps = [];
-    for ($i = 1; $i < $n; $i++) $gaps[] = $sorted[$i] - $sorted[$i - 1];
-    sort($gaps);
-    $median = $gaps[intdiv(count($gaps), 2)] / $tickRate;
-    if (abs($median - 1 / $fps) > 0.001) return 'cadence';
-    // Depth of the window: the largest gap between the decode rank and the display rank of a packet.
-    // A window cut short only lowers it, never inflates it.
+    if ($fps > 0.0) {
+        $gaps = [];
+        for ($i = 1; $i < $n; $i++) $gaps[] = $sorted[$i] - $sorted[$i - 1];
+        sort($gaps);
+        if (abs($gaps[intdiv(count($gaps), 2)] / $unit - 1 / $fps) > 0.001) return 'cadence';
+    }
+    // A window cut short only lowers the depth, never inflates it.
     $rank = array_flip($sorted);          // ties (equal pts) are not a case: they would be refused by the muxer anyway
     $depth = 0;
     foreach ($pts as $i => $t) $depth = max($depth, $i - ($rank[$t] ?? $i));
-    if ($depth >= REMUX_REORDER_TARGET || $depth > $D) return 'depth';
+    if ($depth > $D || ($repair && $depth >= REMUX_REORDER_TARGET)) return 'depth';
+    if (!$repair) return null;
     // Simulation: the dts ffmpeg invents for packet N is sorted[N - D] (+ the shift): it must not pass the pts of N.
     for ($i = $D; $i < $n; $i++) if ($pts[$i] < $sorted[$i - $D] + $shift + 1) return 'sim';
     return null;
@@ -1409,6 +1413,12 @@ function remux_parse_start_info(array $j, float $t, ?string &$refusal = null): ?
         $delayMs = intdiv(($strictTicks - $dtsShift) * 1000 * $tn + $td - 1, $td);   // rounded up to the millisecond
         $delayFix = $delayMs / 1000;
         $why = remux_reorder_refusal($j['packets'] ?? [], $hasB, $fn, $fd, (int)round($td / $tn), $dtsShift);
+        if ($why !== null) { $refusal = $why; return null; }
+    }
+    elseif ($mkv) {
+        // Declared depth (or none needed): the delay stays what it was, but a cadence that does not match the packets or a depth
+        // above the declared one make it wrong (1080i announced 50 i/s with 25 i/s packets, SPS that lies): unknown, transcode.
+        $why = remux_reorder_refusal($j['packets'] ?? [], $hasB, $fn, $fd, 0, 0, false);
         if ($why !== null) { $refusal = $why; return null; }
     }
     $tabs = $t + $start + 0.001;

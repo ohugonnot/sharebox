@@ -35,7 +35,7 @@ class RemuxReorderFfmpegTest extends TestCase
         self::$work = sys_get_temp_dir() . '/sb_remuxreorder_' . bin2hex(random_bytes(5));
         mkdir(self::$work, 0755, true);
         $fixtures = escapeshellarg(realpath(__DIR__ . '/../tools/remux-recette/fixtures.py'));
-        $names = array_merge(self::REPAIRED, ['nobr_mp4', 'nobr_vfr', 'nobr_fast'], self::HEALTHY);
+        $names = array_merge(self::REPAIRED, ['nobr_mp4', 'nobr_vfr', 'nobr_fast', 'g10_fast', 'nobr_late'], self::HEALTHY);
         self::sh('python3 ' . $fixtures . ' ' . escapeshellarg(self::$work) . ' ' . implode(' ', $names) . ' --dur 16');
         foreach ($names as $n) {
             foreach (['mkv', 'mp4'] as $ext) if (is_file(self::$work . "/$n.$ext")) self::$fx[$n] = self::$work . "/$n.$ext";
@@ -192,7 +192,7 @@ class RemuxReorderFfmpegTest extends TestCase
         $j = self::ffprobeJson('-select_streams v:0 -read_intervals %+#1 -show_entries packet=pts_time,flags', $out);
         $this->assertStringContainsString('K', $j['packets'][0]['flags'] ?? '');
         // the first image sits at `delay` (+ the AAC priming the muxer moves everything by, 21.3 ms, measured by level A)
-        $this->assertEqualsWithDelta($info['delay'], (float)$j['packets'][0]['pts_time'], 0.025, "{$name} {$point}: first picture at the announced delay");
+        $this->assertEqualsWithDelta($info['delay'], (float)$j['packets'][0]['pts_time'], 0.0015, "{$name} {$point}: first picture at the announced delay");
         $this->assertLessThanOrEqual(0.2, $info['delay'], 'a four frames delay, not the level\'s 15');
         // the sound has no hole at the head (browsers close it by playing the sound early)
         $ap = self::ffprobeJson('-select_streams a:0 -read_intervals %+#3 -show_entries packet=pts_time', $out)['packets'] ?? [];
@@ -219,6 +219,29 @@ class RemuxReorderFfmpegTest extends TestCase
         $this->assertNull(remux_start_info(self::$fx['nobr_fast'], 7.3), 'frames 30 % closer than the 25/25 header: unknown, the player transcodes');
         $this->assertNull(remux_start_info(self::$fx['nobr_fast'], 0.0));
         $this->assertSame('cadence', remux_start_lookup(self::$fx['nobr_fast'], 7.3)['refused']);
+    }
+
+    public function testDeclaredDepthFileWithPacketsTighterThanItsHeaderIsRefusedToo(): void
+    {
+        // not a repair case (the SPS declares its depth): the delay from the announced cadence would be wrong, as for 1080i announced 50 i/s with 25 i/s packets
+        $this->assertSame('cadence', remux_start_lookup(self::$fx['g10_fast'], 7.3)['refused']);
+        $this->assertNull(remux_start_info(self::$fx['g10_fast'], 7.3));
+    }
+
+    public function testFirstKeyframeAfterContentZeroIsRepairedWithoutAnOffsetOnTheInput(): void
+    {
+        // the picture starts 0.3 s after the sound: offsetPrev of the start is positive, so no -itsoffset; frames neither glued nor lost
+        $f = self::$fx['nobr_late'];
+        $info = remux_start_info($f, 0.0, true);
+        $this->assertNotNull($info);
+        $this->assertGreaterThan(0.0, $info['offsetPrev']);
+        $out = self::$work . '/late.mp4';
+        $this->remuxAt($f, 0.0, $out);
+        $o = self::oracle($out, 24.0);
+        $this->assertSame(0, $o['glued'], json_encode($o));
+        $this->assertSame(0, $o['holes'], json_encode($o));
+        $cmd = buildRemuxCmd($f, 0, true, null, '/dev/null', '-t 8', null, $info);
+        $this->assertStringNotContainsString('-itsoffset', $cmd);
     }
 
     public function testMissingFramesAreRepairedWithoutGluing(): void

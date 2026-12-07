@@ -95,4 +95,27 @@ class ProbeCacheDataTest extends TestCase
         $this->assertFalse(probe_entry_is_stale($base + ['startLookup' => 'none'], 'on'));
         $this->assertFalse(probe_entry_is_stale($base + ['startLookup' => 'refused'], 'on'));
     }
+
+    // ── remux_zero_start(): what a stream from the beginning learns from the probe cache ──
+
+    public function testZeroStartReadsTheCachedOffsetAndShiftNotJustTheDelay(): void
+    {
+        $f = sys_get_temp_dir() . '/sb_zero_' . bin2hex(random_bytes(4)) . '.mkv';
+        file_put_contents($f, 'x');
+        try {
+            $this->db->prepare('INSERT INTO probe_cache (path, mtime, result) VALUES (:p, :m, :r)')->execute([':p' => $f, ':m' => (int)filemtime($f), ':r' => json_encode([
+                'videoCodec' => 'h264', 'videoDelay' => 0.167, 'videoOffset0' => 0.133, 'reorder' => 'fix', 'dtsShift' => 458, 'remuxRev' => REMUX_PROBE_REV, 'startLookup' => null])]);
+            $z = remux_zero_start($this->db, $f);
+            $this->assertSame('ok', $z['verdict']);
+            $this->assertSame(0.133, $z['info']['offsetPrev'], 'the offset of the first keyframe, not -delay');
+            $this->assertSame(0.167, $z['info']['delay']);
+            $this->assertSame('fix', $z['info']['reorder']);
+            $this->assertSame(458, $z['info']['dtsShift']);
+            // a refused file and a non-H.264 one
+            $this->db->prepare('UPDATE probe_cache SET result = :r WHERE path = :p')->execute([':p' => $f, ':r' => json_encode(['videoCodec' => 'h264', 'videoDelay' => null, 'startLookup' => 'refused', 'remuxRev' => REMUX_PROBE_REV])]);
+            $this->assertSame('refused', remux_zero_start($this->db, $f)['verdict']);
+            $this->db->prepare('UPDATE probe_cache SET result = :r WHERE path = :p')->execute([':p' => $f, ':r' => json_encode(['videoCodec' => 'hevc', 'videoDelay' => null, 'remuxRev' => REMUX_PROBE_REV])]);
+            $this->assertSame('none', remux_zero_start($this->db, $f)['verdict']);
+        } finally { @unlink($f); }
+    }
 }
