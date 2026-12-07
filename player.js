@@ -721,6 +721,16 @@ function plog(tag, msg, data) {
             var fromMode = S.step;
             // A refused remux start (503 reaches the <video> as error 4) may be a busy server: this start only, once.
             var thisStartOnly = fromMode === 'remux' && errCode === 4;
+            // Native that fails: the remux next when it can carry the file (native, then remux, then transcode).
+            if (fromMode === 'native' && probeData && remuxPossible(probeData)) {
+                S.step = 'remux'; S.confirmed = '';
+                plog('ERROR', 'cascade → remux');
+                sendTelemetry('mode_cascade', {mode: 'remux', extra: {from: fromMode, error_code: errCode, lasting: false}});
+                hint.textContent = 'Remux en cours...'; hint.className = 'player-hint';
+                updateModeUI();
+                startStream(pos);
+                return;
+            }
             if (thisStartOnly) { transientFall(); S.tmpMode = 'transcode'; } else S.step = S.confirmed = 'transcode';
             plog('ERROR', 'cascade → transcode' + (thisStartOnly ? ' (this start only)' : ''));
             sendTelemetry('mode_cascade', {mode: 'transcode', extra: {from: fromMode, error_code: errCode, lasting: !thisStartOnly}});

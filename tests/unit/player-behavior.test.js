@@ -346,3 +346,13 @@ test('no remux option without the opt-in', async () => {
   const q = p.select('quality');
   assert.ok(q && !q.children.some((o) => o.value === 'remux'));
 });
+
+test('cascade: native that fails goes to the remux when it can carry the file, then to the transcode', async () => {
+  const PROBE_MP4_AAC = Object.assign({}, PROBE_H264, { isMKV: false, isMP4: true, audio: [{ index: 0, codec: 'aac', start: -0.005, label: 'FR' }] });
+  const p = createPlayer({ canPlay: true }); await p.answerProbe(PROBE_MP4_AAC); await p.tick(10);
+  assert.equal(p.state().mode, 'native', 'mp4 + aac: native first');
+  p.video.error = { code: 3 }; p.video.dispatch('error'); await p.tick(10);
+  assert.equal(p.state().mode, 'remux', 'native failed: remux next');
+  p.video.error = { code: 3 }; p.video.dispatch('error'); await p.tick(10);
+  assert.equal(p.state().mode, 'transcode', 'remux failed too: transcode');
+});
