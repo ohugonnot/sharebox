@@ -1399,9 +1399,9 @@ function remux_start_info(string $path, float $t, bool $wantNext = false): ?arra
     if ($t < 0) $t = 0.0;
     // ffprobe lists packets from the keyframe at or before the seek target, over 13 s. We aim 1 s early so that a
     // start_time of a few ms cannot push the wanted keyframe out of the window.
-    $run = static function (float $abs) use ($path): ?array {
+    $run = static function (float $abs, int $win = 13) use ($path): ?array {
         $cmd = 'timeout ' . KEYFRAME_LOOKUP_TIMEOUT . ' ionice -c 2 -n 0 nice -n 5 ffprobe -v error -select_streams v:0 -read_intervals '
-            . escapeshellarg(sprintf('%.3f%%+13', max(0.0, $abs)))
+            . escapeshellarg(sprintf('%.3f%%+%d', max(0.0, $abs), $win))
             . ' -show_entries ' . escapeshellarg('format=start_time,format_name:stream=has_b_frames,avg_frame_rate:packet=pts_time,dts_time,flags')
             . ' -of json ' . escapeshellarg($path) . ' 2>/dev/null';
         $out = shell_exec($cmd);
@@ -1416,7 +1416,22 @@ function remux_start_info(string $path, float $t, bool $wantNext = false): ?arra
         $j = $run($t + $start - 1.0);
         if ($j === null) return null;
     }
+    // A GOP longer than the window (20 s GOPs exist): the listed packets stop before t, so the last keyframe seen is
+    // not the one before t. Widen the window to reach t, bounded; still short = unknown (the caller transcodes).
+    $reach = static function (array $jj): float {
+        $m = -1.0;
+        foreach (($jj['packets'] ?? []) as $p) if (isset($p['pts_time']) && is_numeric($p['pts_time'])) $m = max($m, (float)$p['pts_time']);
+        return $m;
+    };
     $info = remux_parse_start_info($j, $t);
+    if ($info !== null && $info['next'] === null && $reach($j) < $t + $start - 0.05) {
+        $win = (int)ceil($t - $info['prev']) + 14;
+        if ($win > 130) return null;
+        $j = $run($t - 1.0 + ($start >= 1.0 || $start <= -1.0 ? $start : 0.0), $win);
+        if ($j === null) return null;
+        $info = remux_parse_start_info($j, $t);
+        if ($info !== null && $info['next'] === null && $reach($j) < $t + $start - 0.05) return null;
+    }
     if ($info !== null && $wantNext && $info['next'] === null) {
         // The window started on the previous GOP: aim at the keyframe itself to get a full window after it.
         $j2 = $run($info['prev'] + $start + 0.01);

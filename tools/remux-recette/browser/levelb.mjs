@@ -24,7 +24,8 @@ const results = { file, remux, kind, mobile, scenarios: [] };
 const url = `${origin}/dl/${token}?p=${encodeURIComponent(file)}&play=1`;
 await page.goto(url);
 await page.waitForFunction(() => window.__sbPlayer, null, { timeout: 15000 });
-await page.evaluate(PROBE_JS);
+await page.waitForLoadState('load'); await page.waitForTimeout(1500);
+for (let i = 0; i < 4; i++) { try { await page.evaluate(PROBE_JS); break; } catch (e) { await page.waitForTimeout(1500); } }
 await page.evaluate(async () => { try { await window.__probe.startAudio(); } catch (e) { window.__probe.audioErr = String(e); } });
 const state = () => page.evaluate(() => window.__sbPlayer.state());
 async function waitPlaying(timeout = 25000) {

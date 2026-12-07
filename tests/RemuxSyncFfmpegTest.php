@@ -147,6 +147,21 @@ class RemuxSyncFfmpegTest extends TestCase
         @unlink($out);
     }
 
+    /** A GOP longer than the 13 s probe window (20 s GOPs exist): the keyframe before t is 20 s behind the window start. */
+    public function testGopLongerThanTheProbeWindow(): void
+    {
+        $f = self::$work . '/long_gop.mkv';
+        self::sh('ffmpeg -nostdin -v error -y -f lavfi -i testsrc2=s=160x90:r=25:d=50 -c:v libx264 -preset ultrafast -crf 40 -pix_fmt yuv420p -bf 2 -g 500 -keyint_min 500 -sc_threshold 0 -threads 1 ' . escapeshellarg($f));
+        if (!is_file($f)) $this->markTestSkipped('fixture not built');
+        $i = remux_start_info($f, 41.0);
+        $this->assertNotNull($i);
+        $this->assertEqualsWithDelta(40.0, $i['prev'], 0.01, 'keyframe at 40 s, not the one at 20 s');
+        $i = remux_start_info($f, 30.0);
+        $this->assertEqualsWithDelta(20.0, $i['prev'], 0.01);
+        $i = remux_start_info($f, 49.0);
+        $this->assertEqualsWithDelta(40.0, $i['prev'], 0.01);
+    }
+
     /** The transcode path starts at T for real (decoded, exact seek): its offset stays T, which is why the player
      * only applies a keyframe offset to remux. This proves it so nobody "fixes" transcoding by accident. */
     public function testTranscodeStartsAtTNotAtAKeyframe(): void
