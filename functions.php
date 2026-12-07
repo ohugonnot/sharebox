@@ -1456,7 +1456,8 @@ function buildRemuxCmd(string $path, int $audioTrack, bool $hasAudio, ?float $ss
     if ($audioSs !== null && $audioSs <= 0) $ssSec = null;
     $seek = $ssSec !== null && $ssSec > 0 ? ' -ss ' . escapeshellarg(sprintf('%.3f', $ssSec)) : '';
     $afFilter = FFMPEG_REMUX_AUDIO_FILTER;
-    $audioFilterArg = $afFilter !== '' ? ' -af ' . escapeshellarg($afFilter) : '';
+    // config.php may define it empty (no audio filter): phpstan only sees the default value
+    $audioFilterArg = $afFilter !== '' ? ' -af ' . escapeshellarg($afFilter) : ''; // @phpstan-ignore notIdentical.alwaysTrue
     // The picture starts on its keyframe, 3/23 s or more before `ss`; the sound opened at the same `ss` would start later
     // than the picture and leave a hole at the head of the audio track, which browsers close by playing the sound early
     // (measured 150 ms). The sound gets its own input, cut where the picture's content time 0 is ($audioSs).
