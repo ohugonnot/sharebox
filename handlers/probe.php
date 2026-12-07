@@ -12,10 +12,10 @@ $mtime = filemtime($resolvedPath);
 $cached = $db->prepare("SELECT result FROM probe_cache WHERE path = :p AND mtime = :m");
 $cached->execute([':p' => $resolvedPath, ':m' => $mtime]);
 if ($row = $cached->fetch()) {
-    // Invalider les entrées cache sans isMP4/isMKV (champs ajoutés après coup)
+    // Invalider les entrées cache sans isMP4/isMKV ni les champs du remux (pixFmt, videoDelay...) : ajoutés après coup
     // colorTransfer est optionnel (sera vide '' pour les anciens caches, pas grave)
     $decoded = json_decode($row['result'], true);
-    if (isset($decoded['isMP4']) && isset($decoded['isMKV'])) {
+    if (isset($decoded['isMP4']) && isset($decoded['isMKV']) && isset($decoded['pixFmt']) && array_key_exists('videoDelay', $decoded)) {
         stream_log('PROBE cache-hit | ' . basename($resolvedPath) . ' | codec=' . ($decoded['videoCodec'] ?? '?') . ' h=' . ($decoded['videoHeight'] ?? '?') . ' audio=' . count($decoded['audio'] ?? []) . ' subs=' . count($decoded['subtitles'] ?? []));
         echo $row['result'];
         exit;
@@ -30,7 +30,7 @@ if (!$probeFp) {
     exit;
 }
 
-$cmd = 'timeout ' . PROBE_TIMEOUT . ' ffprobe -v error -show_entries format=duration,format_name -show_entries stream=index,codec_type,codec_name,width,height,color_transfer,color_primaries,color_space:stream_tags=language,title -of json '
+$cmd = 'timeout ' . PROBE_TIMEOUT . ' ffprobe -v error -show_entries format=duration,format_name,start_time,bit_rate -show_entries stream=index,codec_type,codec_name,profile,pix_fmt,width,height,color_transfer,color_primaries,color_space:stream_tags=language,title -of json '
     . escapeshellarg($resolvedPath) . ' 2>/dev/null';
 try {
 $output = shell_exec($cmd);
@@ -45,6 +45,8 @@ $duration = (float)($data['format']['duration'] ?? 0);
 $formatName = $data['format']['format_name'] ?? '';
 $isMP4 = str_contains($formatName, 'mp4') || str_contains($formatName, 'mov');
 $isMKV = str_contains($formatName, 'matroska') || str_contains($formatName, 'webm');
+$startTime = (float)($data['format']['start_time'] ?? 0);
+$bitrateKbps = (int)round((float)($data['format']['bit_rate'] ?? 0) / 1000);
 $audio = [];
 $subs = [];
 $audioIdx = 0;
@@ -52,6 +54,8 @@ $subIdx = 0;
 $videoHeight = 0;
 $videoCodec = '';
 $colorTransfer = '';
+$pixFmt = '';
+$videoProfile = '';
 foreach (($data['streams'] ?? []) as $s) {
     $lang  = $s['tags']['language'] ?? '';
     $title = strip_tags($s['tags']['title'] ?? '');
@@ -60,6 +64,8 @@ foreach (($data['streams'] ?? []) as $s) {
         $videoHeight = (int)$s['height'];
         $videoCodec = $s['codec_name'] ?? '';
         $colorTransfer = $s['color_transfer'] ?? '';
+        $pixFmt = $s['pix_fmt'] ?? '';
+        $videoProfile = $s['profile'] ?? '';
     } elseif ($s['codec_type'] === 'audio') {
         $label = $lang ? strtoupper($lang) : 'Piste ' . ($audioIdx + 1);
         if ($title) $label .= ' — ' . $title;
@@ -75,7 +81,14 @@ foreach (($data['streams'] ?? []) as $s) {
         $subIdx++;
     }
 }
-$result = json_encode(['audio' => $audio, 'subtitles' => $subs, 'duration' => $duration, 'videoHeight' => $videoHeight, 'videoCodec' => $videoCodec, 'colorTransfer' => $colorTransfer, 'isMP4' => $isMP4, 'isMKV' => $isMKV]);
+// Time between the first frame's pts and its dts: the player's S.offset at stream start is -videoDelay (remux).
+// Only worth a second ffprobe for what the remux can carry (H.264); null = unknown (the player then does not remux).
+$videoDelay = null;
+if ($videoCodec === 'h264') {
+    $startInfo = remux_start_info($resolvedPath, 0.0);
+    if ($startInfo !== null) $videoDelay = $startInfo['delay'];
+}
+$result = json_encode(['audio' => $audio, 'subtitles' => $subs, 'duration' => $duration, 'videoHeight' => $videoHeight, 'videoCodec' => $videoCodec, 'colorTransfer' => $colorTransfer, 'isMP4' => $isMP4, 'isMKV' => $isMKV, 'pixFmt' => $pixFmt, 'profile' => $videoProfile, 'startTime' => $startTime, 'bitrate' => $bitrateKbps, 'videoDelay' => $videoDelay]);
 stream_log('PROBE ffprobe | ' . basename($resolvedPath) . ' | codec=' . $videoCodec . ' h=' . $videoHeight . ' dur=' . round($duration) . 's fmt=' . $formatName . ' audio=' . count($audio) . ' subs=' . count($subs));
 
 // Stocker en cache (best-effort : on ignore si la DB est encore verrouillée)

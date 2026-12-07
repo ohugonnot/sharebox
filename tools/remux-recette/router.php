@@ -22,6 +22,7 @@ if (($k = getenv('SBR_REMUX_MAX_KBPS')) !== false && $k !== '') define('STREAM_R
 define('STREAM_LOG', $work . '/stream.log');
 define('PROBE_SLOT_DIR', $work);
 define('UHD_LOCK_PATH', $work . '/uhd.lock');
+define('STREAM_SLOT_DIR', $work);
 define('FFMPEG_HW_ACCEL', 'none');
 define('ADMIN_USER', 'nobody-recette');
 define('BANDWIDTH_QUOTA_TB', 100);

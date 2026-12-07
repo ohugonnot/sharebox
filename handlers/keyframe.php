@@ -1,17 +1,32 @@
 <?php
+// Where does a remuxed stream asked at T really start? (Remux copies the video: it can only begin on a keyframe.)
+//   ?keyframe=T&mode=remux -> {"ok":true,"prev":K,"next":K2|null,"offsetPrev":..,"offsetNext":..|null,"delay":..}
+//   ?keyframe=T            -> {"ok":true,"pts":K,...}  (legacy contract, the player no longer calls it; same real keyframe)
+// Unknown (probe slot busy, timeout, no keyframe found, file still being written) -> {"ok":false}: never the requested
+// value passed off as the answer. All times are player time (pts - format start_time).
 header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
 $seekSec = min(86400.0, max(0.0, (float)($_GET['keyframe'] ?? 0)));
-if ($seekSec <= 0.0) { echo json_encode(['pts' => 0.0]); exit; }
+$kfInfo = null;
+$kfReason = 'busy';
 $probeFp = acquireProbeSlot();
-if (!$probeFp) { echo json_encode(['pts' => $seekSec]); exit; }
-$cmd = 'timeout ' . KEYFRAME_LOOKUP_TIMEOUT . ' ffprobe -v error -ss ' . escapeshellarg(sprintf('%.3f', $seekSec))
-    . ' -select_streams v:0 -skip_frame nokey -show_entries frame=pts_time'
-    . ' -frames:v 1 -of csv=p=0 '
-    . escapeshellarg($resolvedPath) . ' 2>/dev/null';
-$kfLines = [];
-exec($cmd, $kfLines);
-releaseProbeSlot($probeFp);
-$pts = isset($kfLines[0]) && is_numeric($kfLines[0]) ? (float)$kfLines[0] : $seekSec;
-stream_log('KEYFRAME lookup | ' . basename($resolvedPath) . ' | seek=' . round($seekSec, 1) . ' → pts=' . round($pts, 1) . ' drift=' . round(abs($seekSec - $pts), 1) . 's');
-echo json_encode(['pts' => $pts]);
+if ($probeFp) {
+    $kfReason = 'unknown';
+    try {
+        $kfInfo = remux_start_info($resolvedPath, $seekSec, true);
+    } finally {
+        releaseProbeSlot($probeFp);
+    }
+}
+if ($kfInfo === null) {
+    stream_log('KEYFRAME lookup failed | ' . basename($resolvedPath) . ' | seek=' . round($seekSec, 1) . ' | ' . $kfReason);
+    echo json_encode(['ok' => false, 'reason' => $kfReason]);
+    exit;
+}
+stream_log('KEYFRAME lookup | ' . basename($resolvedPath) . ' | seek=' . round($seekSec, 1) . ' → prev=' . $kfInfo['prev'] . ' next=' . ($kfInfo['next'] ?? '-') . ' delay=' . $kfInfo['delay']);
+if (($_GET['mode'] ?? '') === 'remux') {
+    echo json_encode(['ok' => true] + $kfInfo);
+} else {
+    echo json_encode(['ok' => true, 'pts' => $kfInfo['prev']] + $kfInfo);
+}
 exit;

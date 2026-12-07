@@ -57,6 +57,13 @@ define('MAX_ZIP_SIZE', 10 * 1024 * 1024 * 1024);
 // Intel VAAPI: path to the DRI render node (default /dev/dri/renderD128).
 // define('FFMPEG_VAAPI_DEVICE', '/dev/dri/renderD128');
 
+// ── Remux (video copy, audio AAC: almost no CPU, but the source bitrate goes out) ──
+// 'off' (default): the server refuses stream=remux. 'optin': only browsers where the viewer set localStorage
+// sb_remux=1 (or opened a link with ?remux=1) use it. 'on': default for eligible files (H.264 8-bit, no burnt-in subtitle).
+// define('STREAM_REMUX_MODE', 'off');
+// Above this source bitrate (kb/s) the player transcodes instead (bandwidth quota). 0 = no ceiling.
+// define('STREAM_REMUX_MAX_KBPS', 12000);
+
 // ── Reader ───────────────────────────────────────────────────────────────────
 // EPUB books in the reader (needs foliate-js, not shipped yet). PDF always works.
 // define('READER_EPUB_ENABLED', false);

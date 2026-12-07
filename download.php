@@ -261,8 +261,7 @@ if (is_file($resolvedPath)) {
         require __DIR__ . '/handlers/subtitle.php';
     }
 
-    // Keyframe lookup : retourne le PTS réel du keyframe coarse-seeké par ffmpeg
-    // Le JS corrige S.offset rétroactivement pour éliminer le drift des sous-titres
+    // Keyframe lookup (remux) : image clé où démarre un flux remux demandé à T, avant que le lecteur le lance
     if (isset($_GET['keyframe'])) {
         require __DIR__ . '/handlers/keyframe.php';
     }
@@ -313,6 +312,14 @@ if (is_file($resolvedPath)) {
     // Mode remux : repackage MKV→MP4 sans ré-encoder la vidéo (quasi zéro CPU)
     // Audio transcodé en AAC pour compatibilité (AC3/DTS → AAC, léger)
     if (isset($_GET['stream']) && $_GET['stream'] === 'remux') {
+        // The player filters too, but the server is the authority: a direct URL must not wake up a disabled mode.
+        if (remux_mode() === 'off') {
+            stream_log('REMUX refused (mode off) | ' . basename($resolvedPath));
+            http_response_code(403);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['error' => 'remux_disabled']);
+            exit;
+        }
         write_stream_info([
             'user'         => $cachedSessionUser ?? 'anonymous',
             'filename'     => basename($resolvedPath),
@@ -2091,7 +2098,8 @@ function afficher_player(string $token, string $shareName, string $subPath, stri
     $uhdMinHeight = STREAM_UHD_MIN_HEIGHT;
     $dlUrlJs = json_encode($dlUrl, JSON_HEX_TAG | JSON_HEX_APOS);
 
-    $remuxEnabled = STREAM_REMUX_ENABLED ? 'true' : 'false';
+    $remuxMode = json_encode(remux_mode());
+    $remuxMaxKbps = (int)STREAM_REMUX_MAX_KBPS;
     $jsMtime = filemtime(__DIR__ . '/player.js');
     $cssMtime = filemtime(__DIR__ . '/player.css');
     header('Cache-Control: no-store');
@@ -2170,7 +2178,8 @@ function afficher_player(string $token, string $shareName, string $subPath, stri
 </div>
 <script>
 var PLAYER_CONFIG = {
-    remuxEnabled: {$remuxEnabled},
+    remuxMode: {$remuxMode},
+    remuxMaxKbps: {$remuxMaxKbps},
     isVideo: {$isVideo},
     baseUrl: {$baseUrlJs},
     pp: {$pParamJsEnc},

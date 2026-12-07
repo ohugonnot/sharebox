@@ -49,6 +49,13 @@ defined('FFMPEG_REFS')             || define('FFMPEG_REFS', 0);              // 
 // avec drift important, ou '' pour désactiver tout resampling.
 defined('FFMPEG_REMUX_AUDIO_FILTER') || define('FFMPEG_REMUX_AUDIO_FILTER', 'aresample=async=1:min_hard_comp=0.100:first_pts=0');
 
+// Remux (-c:v copy). STREAM_REMUX_MODE : 'off' (default: the server refuses stream=remux), 'optin' (server accepts,
+// the player asks only where localStorage sb_remux=1 or ?remux=1), 'on' (player's default for eligible files).
+// Without it, the old boolean STREAM_REMUX_ENABLED still works (true = on).
+// STREAM_REMUX_MAX_KBPS : above this source bitrate the player transcodes (remux sends the source bitrate:
+// 100 TB/month quota). 0 = no ceiling.
+defined('STREAM_REMUX_MAX_KBPS') || define('STREAM_REMUX_MAX_KBPS', 12000);
+
 // FFmpeg HDR tonemapping — CPU-intensif, nécessite plus de threads (overridable via config.php)
 defined('FFMPEG_HDR_THREADS')      || define('FFMPEG_HDR_THREADS', 6);       // tonemapping float32 gourmand (75% des 8 cores)
 defined('FFMPEG_HDR_CRF')          || define('FFMPEG_HDR_CRF', 22);         // aligné avec SDR (le tonemapping domine le CPU, pas l'encodage)
@@ -66,6 +73,11 @@ defined('STREAM_UHD_MIN_HEIGHT')   || define('STREAM_UHD_MIN_HEIGHT', 1440);
 // n'existe pas, et les posix_kill() de fin de flux mouraient en Fatal error.
 defined('SIGTERM')                 || define('SIGTERM', 15);
 
+/** Slot file of a stream slot (STREAM_SLOT_DIR lets tests and the recette keep clear of the real slots). */
+function streamSlotPath(int $i): string {
+    return (defined('STREAM_SLOT_DIR') ? STREAM_SLOT_DIR : '/tmp') . "/sharebox_stream_slot_{$i}.lock";
+}
+
 /**
  * Acquire a stream slot using flock — limits concurrent ffmpeg processes.
  * Tries non-blocking first, falls back to blocking wait on slot 1.
@@ -74,7 +86,7 @@ defined('SIGTERM')                 || define('SIGTERM', 15);
 function acquireStreamSlot(): array {
     $max = defined('STREAM_MAX_CONCURRENT') ? STREAM_MAX_CONCURRENT : 3;
     for ($i = 1; $i <= $max; $i++) {
-        $fp = fopen("/tmp/sharebox_stream_slot_{$i}.lock", 'w');
+        $fp = fopen(streamSlotPath($i), 'w');
         if (flock($fp, LOCK_EX | LOCK_NB)) {
             return [$fp, false];
         }
@@ -87,7 +99,7 @@ function acquireStreamSlot(): array {
     $deadline = microtime(true) + STREAM_SLOT_TIMEOUT;
     while (microtime(true) < $deadline) {
         for ($i = 1; $i <= $max; $i++) {
-            $fp = fopen("/tmp/sharebox_stream_slot_{$i}.lock", 'w');
+            $fp = fopen(streamSlotPath($i), 'w');
             if (flock($fp, LOCK_EX | LOCK_NB)) return [$fp, true];
             fclose($fp);
         }
@@ -1293,6 +1305,145 @@ function buildFfmpegCodecArgs(int $gopSize = FFMPEG_GOP_SIZE_DEFAULT, bool $isHD
         . ' -colorspace bt709 -color_primaries bt709 -color_trc bt709'
         . $audioArgs;
     return $args;
+}
+
+/**
+ * Remux mode: 'off' | 'optin' | 'on'. STREAM_REMUX_MODE wins; otherwise the old boolean
+ * STREAM_REMUX_ENABLED (true = 'on'); otherwise 'off'. Any other value counts as 'off'.
+ */
+function remux_mode(): string {
+    if (defined('STREAM_REMUX_MODE')) {
+        $m = strtolower(trim((string)constant('STREAM_REMUX_MODE')));
+        return in_array($m, ['off', 'optin', 'on'], true) ? $m : 'off';
+    }
+    return defined('STREAM_REMUX_ENABLED') && constant('STREAM_REMUX_ENABLED') ? 'on' : 'off';
+}
+
+/**
+ * Margin added to a keyframe time before it goes to `-ss`. ffmpeg backs off 3/23 s from the seek target when the
+ * demuxer lacks AVFMT_SEEK_TO_PTS (Matroska...) and the video has B-frames: aiming exactly at the keyframe would land
+ * on the previous one. MP4/MOV have the flag: a margin there could jump over a keyframe 125 ms after the wanted one.
+ */
+function remux_seek_margin(string $formatName, int $hasBFrames): float {
+    $mp4Like = str_contains($formatName, 'mp4') || str_contains($formatName, 'mov');
+    return (!$mp4Like && $hasBFrames > 0) ? 3 / 23 + 0.006 : 0.002;
+}
+
+/**
+ * Pure part of remux_start_info(): reads the JSON of the bounded ffprobe and computes the start of a remuxed stream.
+ * $t is player time (pts - format start_time). Returns null when no keyframe <= t is in the window.
+ * @param array<string,mixed> $j
+ * @return array{prev:float,next:?float,delay:float,ss:float,offsetPrev:float,offsetNext:?float,startTime:float}|null
+ */
+function remux_parse_start_info(array $j, float $t): ?array {
+    $start = (float)($j['format']['start_time'] ?? 0);
+    $fmt = (string)($j['format']['format_name'] ?? '');
+    $st = $j['streams'][0] ?? [];
+    $hasB = max(0, (int)($st['has_b_frames'] ?? 0));
+    $fps = 0.0;
+    if (preg_match('#^(\d+)/(\d+)$#', (string)($st['avg_frame_rate'] ?? ''), $m) && (int)$m[2] > 0) $fps = (int)$m[1] / (int)$m[2];
+    $tabs = $t + $start + 0.001;
+    $prev = $next = null; // [pts, dts|null]
+    foreach (($j['packets'] ?? []) as $p) {
+        if (!str_contains((string)($p['flags'] ?? ''), 'K') || !isset($p['pts_time']) || !is_numeric($p['pts_time'])) continue;
+        $pts = (float)$p['pts_time'];
+        $dts = isset($p['dts_time']) && is_numeric($p['dts_time']) ? (float)$p['dts_time'] : null;
+        if ($pts <= $tabs) {
+            if ($prev === null || $pts > $prev[0]) $prev = [$pts, $dts];
+        } elseif ($next === null || $pts < $next[0]) {
+            $next = [$pts, $dts];
+        }
+    }
+    if ($prev === null) {
+        // t is before the first keyframe (file starting a few ms into its timeline): start on that keyframe.
+        foreach (($j['packets'] ?? []) as $p) {
+            if (!str_contains((string)($p['flags'] ?? ''), 'K') || !isset($p['pts_time']) || !is_numeric($p['pts_time'])) continue;
+            $pts = (float)$p['pts_time'];
+            if ($pts - $tabs > 0.5 || ($prev !== null && $pts >= $prev[0])) continue;
+            $prev = [$pts, isset($p['dts_time']) && is_numeric($p['dts_time']) ? (float)$p['dts_time'] : null];
+        }
+        if ($prev === null) return null;
+        $next = null;
+        foreach (($j['packets'] ?? []) as $p) {
+            if (!str_contains((string)($p['flags'] ?? ''), 'K') || !isset($p['pts_time']) || !is_numeric($p['pts_time'])) continue;
+            $pts = (float)$p['pts_time'];
+            if ($pts > $prev[0] && ($next === null || $pts < $next[0])) $next = [$pts, isset($p['dts_time']) && is_numeric($p['dts_time']) ? (float)$p['dts_time'] : null];
+        }
+    }
+    $delayOf = static function (array $k) use ($hasB, $fps): float {
+        if ($k[1] !== null) return max(0.0, $k[0] - $k[1]);
+        return ($hasB > 0 && $fps > 0) ? $hasB / $fps : 0.0;
+    };
+    $delay = $delayOf($prev);
+    $kPrev = $prev[0] - $start;
+    $kNext = $next === null ? null : $next[0] - $start;
+    return [
+        'prev' => round($kPrev, 4),
+        'next' => $kNext === null ? null : round($kNext, 4),
+        'delay' => round($delay, 4),
+        'ss' => round($kPrev + remux_seek_margin($fmt, $hasB), 3),
+        'offsetPrev' => round($kPrev - $delay, 4),
+        'offsetNext' => $next === null ? null : round($kNext - $delayOf($next), 4),
+        'startTime' => $start,
+    ];
+}
+
+/**
+ * Where a remuxed stream asked at player time $t really begins: previous keyframe, next one, what to give `-ss`,
+ * and the content time at stream time 0 (the player's S.offset). One bounded ffprobe; the caller holds a probe slot.
+ * null = unknown: the caller must not guess (transcode instead). Idempotent: remux_start_info(prev) returns prev.
+ * $wantNext: also look for the next keyframe (one more ffprobe when it is not in the first window).
+ * @return array{prev:float,next:?float,delay:float,ss:float,offsetPrev:float,offsetNext:?float,startTime:float}|null
+ */
+function remux_start_info(string $path, float $t, bool $wantNext = false): ?array {
+    if ($t < 0) $t = 0.0;
+    // ffprobe lists packets from the keyframe at or before the seek target, over 13 s. We aim 1 s early so that a
+    // start_time of a few ms cannot push the wanted keyframe out of the window.
+    $run = static function (float $abs) use ($path): ?array {
+        $cmd = 'timeout ' . KEYFRAME_LOOKUP_TIMEOUT . ' ionice -c 2 -n 0 nice -n 5 ffprobe -v error -select_streams v:0 -read_intervals '
+            . escapeshellarg(sprintf('%.3f%%+13', max(0.0, $abs)))
+            . ' -show_entries ' . escapeshellarg('format=start_time,format_name:stream=has_b_frames,avg_frame_rate:packet=pts_time,dts_time,flags')
+            . ' -of json ' . escapeshellarg($path) . ' 2>/dev/null';
+        $out = shell_exec($cmd);
+        $j = is_string($out) ? json_decode($out, true) : null;
+        return is_array($j) ? $j : null;
+    };
+    $j = $run($t - 1.0);
+    if ($j === null) return null;
+    $start = (float)($j['format']['start_time'] ?? 0);
+    // A start_time of seconds (+5 s, +600 s files): the first call aimed at the wrong place, aim again.
+    if (abs($start) >= 1.0) {
+        $j = $run($t + $start - 1.0);
+        if ($j === null) return null;
+    }
+    $info = remux_parse_start_info($j, $t);
+    if ($info !== null && $wantNext && $info['next'] === null) {
+        // The window started on the previous GOP: aim at the keyframe itself to get a full window after it.
+        $j2 = $run($info['prev'] + $start + 0.01);
+        $i2 = $j2 === null ? null : remux_parse_start_info($j2, $info['prev']);
+        if ($i2 !== null && $i2['prev'] === $info['prev']) $info = $i2;
+    }
+    return $info;
+}
+
+/**
+ * ffmpeg command line of a remuxed stream (video copy, audio AAC). $outOpts: extra output options (tests: "-t 3"). $ssSec: `-ss` value from remux_start_info()['ss'],
+ * null to start at the beginning of the file.
+ */
+function buildRemuxCmd(string $path, int $audioTrack, bool $hasAudio, ?float $ssSec, string $logFile, string $outOpts = ''): string {
+    $seek = $ssSec !== null && $ssSec > 0 ? ' -ss ' . escapeshellarg(sprintf('%.3f', $ssSec)) : '';
+    $afFilter = FFMPEG_REMUX_AUDIO_FILTER;
+    $audioFilterArg = $afFilter !== '' ? ' -af ' . escapeshellarg($afFilter) : '';
+    $audioArgs = $hasAudio
+        ? (' -map 0:v:0 -map 0:a:' . max(0, $audioTrack) . ' -c:a aac -ac ' . FFMPEG_AUDIO_CHANNELS . ' -b:a ' . FFMPEG_AUDIO_BITRATE . $audioFilterArg)
+        : ' -map 0:v:0 -an';
+    // -fps_mode passthrough keeps the original video PTS; -map_chapters -1: a remuxed file must not grow a bin_data
+    // chapter track (some Matroska files carry chapters).
+    return buildFfmpegInputArgs($path, $seek)
+        . $audioArgs . ' -dn -map_chapters -1 -c:v copy -fps_mode passthrough'
+        . buildFmp4MuxerArgs()
+        . ($outOpts !== '' ? ' ' . $outOpts : '')
+        . ' -f mp4 -y pipe:1 -loglevel error 2>>' . escapeshellarg($logFile);
 }
 
 /**

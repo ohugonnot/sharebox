@@ -7,6 +7,7 @@ ADMIN_USER="${SHAREBOX_ADMIN_USER:-admin}"
 ADMIN_PASS="${SHAREBOX_ADMIN_PASS:-}"
 MAX_CONCURRENT="${SHAREBOX_STREAM_MAX_CONCURRENT:-4}"
 REMUX_ENABLED="${SHAREBOX_STREAM_REMUX_ENABLED:-false}"
+REMUX_MODE="${SHAREBOX_STREAM_REMUX_MODE:-}"
 QUOTA_TB="${SHAREBOX_BANDWIDTH_QUOTA_TB:-100}"
 
 # ── Validate numeric/boolean env ─────────────────────────────────────────────
@@ -16,6 +17,7 @@ QUOTA_TB="${SHAREBOX_BANDWIDTH_QUOTA_TB:-100}"
 case "$MAX_CONCURRENT" in ''|*[!0-9]*) echo "ShareBox: invalid SHAREBOX_STREAM_MAX_CONCURRENT='$MAX_CONCURRENT', using 4"; MAX_CONCURRENT=4 ;; esac
 case "$QUOTA_TB" in ''|*[!0-9]*) echo "ShareBox: invalid SHAREBOX_BANDWIDTH_QUOTA_TB='$QUOTA_TB', using 100"; QUOTA_TB=100 ;; esac
 case "$REMUX_ENABLED" in true|false) ;; *) echo "ShareBox: invalid SHAREBOX_STREAM_REMUX_ENABLED='$REMUX_ENABLED', using false"; REMUX_ENABLED=false ;; esac
+case "$REMUX_MODE" in ''|off|optin|on) ;; *) echo "ShareBox: invalid SHAREBOX_STREAM_REMUX_MODE='$REMUX_MODE', ignoring"; REMUX_MODE= ;; esac
 
 # ── Generate config.php ──────────────────────────────────────────────────────
 # Sanitize strings to prevent PHP injection via single-quotes in env vars
@@ -29,6 +31,7 @@ define('XACCEL_PREFIX', '/internal-download');
 define('DL_BASE_URL', '/dl/');
 define('STREAM_MAX_CONCURRENT', ${MAX_CONCURRENT});
 define('STREAM_REMUX_ENABLED', ${REMUX_ENABLED});
+${REMUX_MODE:+define('STREAM_REMUX_MODE', '${REMUX_MODE}');}
 define('STREAM_LOG', '/data/stream.log');
 define('PROBE_SLOT_DIR', '/data');
 define('UHD_LOCK_PATH', '/data/stream_uhd.lock');
