@@ -118,7 +118,7 @@ class RemuxSyncFfmpegTest extends TestCase
 
         $out = self::$work . '/out_' . md5($name . $point) . '.mp4';
         $log = self::$work . '/ffmpeg.log';
-        $cmd = buildRemuxCmd($fx['path'], 0, true, $t > 0 ? $info['ss'] : null, $log, '-t 3') . ' > ' . escapeshellarg($out);
+        $cmd = buildRemuxCmd($fx['path'], 0, true, $t > 0 ? $info['ss'] : null, $log, '-t 3', $t > 0 ? $info['offsetPrev'] : null) . ' > ' . escapeshellarg($out);
         shell_exec($cmd);
         $this->assertFileExists($out);
 
@@ -139,6 +139,12 @@ class RemuxSyncFfmpegTest extends TestCase
         $a = $this->firstPacket($out, 'a:0');
         $this->assertNotEmpty($a, 'output has an audio packet');
         $this->assertLessThan(0.25, (float)$a['pts_time'], 'first sound within 0.25 s of the start');
+
+        // 3b. no hole at the head of the sound (browsers close it by playing the sound early: measured 150 ms)
+        $ap = self::ffprobeJson('-select_streams a:0 -read_intervals %+#3 -show_entries packet=pts_time', $out)['packets'] ?? [];
+        $this->assertGreaterThanOrEqual(3, count($ap));
+        // From the very start the gap is the picture's own B-frame delay (measured harmless in a browser: 18 ms); after a seek there must be none.
+        $this->assertLessThan($t > 0 && $info['offsetPrev'] > 0 ? 0.05 : 0.09, (float)$ap[1]['pts_time'] - (float)$ap[0]['pts_time'], 'sound packets are contiguous from the start');
 
         // 4. the first frame a decoder shows is that keyframe (open GOP: leading frames are dropped, not shown)
         $j = self::ffprobeJson('-select_streams v:0 -read_intervals %+#1 -show_entries frame=pict_type,pts_time', $out);

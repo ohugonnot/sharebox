@@ -21,6 +21,7 @@ $hasAudio = hasAudioTrack($db, $resolvedPath);
 // plus the margin ffmpeg needs to land on it) and the player asked for the same point beforehand (keyframe.php).
 // Unknown start = no guess: 503, the player's cascade moves on to transcoding.
 $remuxSs = null;
+$remuxAudioSs = null;
 if ($startSec > 0) {
     $probeFp = acquireProbeSlot();
     $remuxInfo = null;
@@ -35,10 +36,11 @@ if ($startSec > 0) {
         exit;
     }
     $remuxSs = $remuxInfo['ss'];
+    $remuxAudioSs = $remuxInfo['offsetPrev'];
 }
 stream_log('REMUX start | audio=' . $audioTrack . ' hasAudio=' . ($hasAudio ? 'yes' : 'no') . ' start=' . $startSec
     . ($remuxSs !== null ? ' ss=' . $remuxSs : '') . ' | ' . basename($resolvedPath));
-$cmd = buildRemuxCmd($resolvedPath, $audioTrack, $hasAudio, $remuxSs, $logFile);
+$cmd = buildRemuxCmd($resolvedPath, $audioTrack, $hasAudio, $remuxSs, $logFile, '', $remuxAudioSs);
 [$slotFp, $queued] = acquireStreamSlot();
 if ($queued) { stream_log('REMUX queued | ' . basename($resolvedPath)); header('X-Stream-Queued: 1'); }
 $shellPid = null;

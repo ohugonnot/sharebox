@@ -1445,12 +1445,27 @@ function remux_start_info(string $path, float $t, bool $wantNext = false): ?arra
  * ffmpeg command line of a remuxed stream (video copy, audio AAC). $outOpts: extra output options (tests: "-t 3"). $ssSec: `-ss` value from remux_start_info()['ss'],
  * null to start at the beginning of the file.
  */
-function buildRemuxCmd(string $path, int $audioTrack, bool $hasAudio, ?float $ssSec, string $logFile, string $outOpts = ''): string {
+function buildRemuxCmd(string $path, int $audioTrack, bool $hasAudio, ?float $ssSec, string $logFile, string $outOpts = '', ?float $audioSs = null): string {
+    // Picture content time 0 at or before the start of the file: the stream starts at the file's first keyframe, no seek.
+    if ($audioSs !== null && $audioSs <= 0) $ssSec = null;
     $seek = $ssSec !== null && $ssSec > 0 ? ' -ss ' . escapeshellarg(sprintf('%.3f', $ssSec)) : '';
     $afFilter = FFMPEG_REMUX_AUDIO_FILTER;
     $audioFilterArg = $afFilter !== '' ? ' -af ' . escapeshellarg($afFilter) : '';
+    // The picture starts on its keyframe, 3/23 s or more before `ss`; the sound opened at the same `ss` would start later
+    // than the picture and leave a hole at the head of the audio track, which browsers close by playing the sound early
+    // (measured 150 ms). The sound gets its own input, cut where the picture's content time 0 is ($audioSs).
+    $audioIn = '';
+    $aIn = 0;
+    if ($hasAudio && $seek !== '' && $audioSs !== null && $audioSs > 0) {
+        $audioIn = ' -ss ' . escapeshellarg(sprintf('%.3f', $audioSs)) . ' -thread_queue_size 512 -fflags +genpts+discardcorrupt -i ' . escapeshellarg($path);
+        $aIn = 1;
+        // Both inputs count from their own -ss; with the picture's first dts at (audioSs - ss) < 0 the muxer's make_zero
+        // would push the sound by the same amount (measured: sound 216 ms late). Shifting the picture input by that
+        // amount keeps every timestamp >= 0, so nothing is moved: picture and sound both start at content time audioSs.
+        $seek .= ' -itsoffset ' . escapeshellarg(sprintf('%.3f', max(0.0, $ssSec - $audioSs)));
+    }
     $audioArgs = $hasAudio
-        ? (' -map 0:v:0 -map 0:a:' . max(0, $audioTrack) . ' -c:a aac -ac ' . FFMPEG_AUDIO_CHANNELS . ' -b:a ' . FFMPEG_AUDIO_BITRATE . $audioFilterArg)
+        ? ($audioIn . ' -map 0:v:0 -map ' . $aIn . ':a:' . max(0, $audioTrack) . ' -c:a aac -ac ' . FFMPEG_AUDIO_CHANNELS . ' -b:a ' . FFMPEG_AUDIO_BITRATE . $audioFilterArg)
         : ' -map 0:v:0 -an';
     // -fps_mode passthrough keeps the original video PTS; -map_chapters -1: a remuxed file must not grow a bin_data
     // chapter track (some Matroska files carry chapters).
