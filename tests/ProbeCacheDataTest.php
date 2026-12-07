@@ -75,4 +75,24 @@ class ProbeCacheDataTest extends TestCase
         // Pas de données probe → on suppose qu'il y a de l'audio (comportement historique).
         $this->assertTrue(hasAudioTrack($this->db, '/missing.mkv'));
     }
+
+    // ── probe_entry_is_stale(): which cached probes must be read again ──────────
+
+    public function testAnH264EntryWithoutTheRemuxRevisionIsStale(): void
+    {
+        $e = ['videoCodec' => 'h264', 'videoDelay' => 0.0, 'startLookup' => null, 'isMP4' => false, 'isMKV' => true, 'pixFmt' => 'yuv420p', 'videoStart' => 0.0];
+        $this->assertTrue(probe_entry_is_stale($e, 'optin'), 'written before the reordering repair: the delay may be 4 frames short');
+        $this->assertTrue(probe_entry_is_stale($e + ['remuxRev' => 1], 'on'));
+        $this->assertFalse(probe_entry_is_stale($e + ['remuxRev' => REMUX_PROBE_REV], 'on'));
+        $this->assertFalse(probe_entry_is_stale($e, 'off'), 'mode off: the start lookup is not wanted');
+        $this->assertFalse(probe_entry_is_stale(['videoCodec' => 'hevc'] + $e, 'on'), 'only H.264 goes through the remux');
+    }
+
+    public function testAnEntryRefusedOrWithoutKeyframeIsNotAskedAgain(): void
+    {
+        $base = ['videoCodec' => 'h264', 'videoDelay' => null, 'remuxRev' => REMUX_PROBE_REV];
+        $this->assertTrue(probe_entry_is_stale($base, 'on'), 'delay unknown and no verdict: ask again');
+        $this->assertFalse(probe_entry_is_stale($base + ['startLookup' => 'none'], 'on'));
+        $this->assertFalse(probe_entry_is_stale($base + ['startLookup' => 'refused'], 'on'));
+    }
 }

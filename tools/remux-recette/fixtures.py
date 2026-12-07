@@ -4,6 +4,8 @@ the audio is seeded pink noise + a 50 ms 1 kHz beep each second, the subtitles s
 start time ("T=0012.000"). Usage: fixtures.py OUTDIR [name ...] [--list] [--dur 120].
 Everything runs under nice/ionice. FFMPEG env var picks another ffmpeg (e.g. a container wrapper)."""
 import os, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sps_nobr
 
 FFMPEG = os.environ.get('FFMPEG', 'ffmpeg')
 W, H, BOX = 320, 180, 20
@@ -45,7 +47,7 @@ def audio_src(dur, seed, rate=48000):
 
 # name -> options
 V = dict(fps='25', gop=10, bf=3, open=False, kf=None, vfr=False, container='mkv', audio=['ac3'],
-         ts=None, adelay=None, subs=True, vcodec='libx264')
+         ts=None, adelay=None, subs=True, vcodec='libx264', nobr=False)
 VARIANTS = {
     'g10_b':       {},
     'g2_b':        dict(gop=2),
@@ -71,6 +73,15 @@ VARIANTS = {
     'st_p5_mp4':   dict(container='mp4', ts=5.0),
     'hi10':        dict(pix='yuv420p10le'),
 }
+# H.264 whose SPS declares no bitstream_restriction AND whose first second holds only keyframes: the decoder then reads
+# has_b_frames=0 (ffprobe -strict strict: the level's bound), the Matroska demuxer guesses dts = pts, and a plain copy
+# glues frames together (the Eyeshield 21 Kai defect). The SPS is rewritten after encoding (sps_nobr.py).
+NOBR = dict(nobr=True, kf='expr:lt(t,1)', subs=False, audio=['ac3'])
+for _n, _o in {'nobr_24': dict(fps='24'), 'nobr_23976': dict(fps='24000/1001'), 'nobr_25': dict(fps='25'),
+               'nobr_2997': dict(fps='30000/1001'), 'nobr_30': dict(fps='30'), 'nobr_60': dict(fps='60'),
+               'nobr_bf8': dict(fps='24', bf=8), 'nobr_open': dict(fps='24', open=True),
+               'nobr_mp4': dict(fps='24', container='mp4'), 'nobr_vfr': dict(fps='25', vfr=True)}.items():
+    VARIANTS[_n] = dict(NOBR, **_o)
 
 def build(out, name, dur=120):
     o = dict(V); o.update(VARIANTS[name])
@@ -102,9 +113,9 @@ def build(out, name, dur=120):
         cmd += ['-map', '%d:s' % si]
         if ext == 'mkv': cmd += ['-map', '%d:s' % (si + 1)]
     pix = o.get('pix', 'yuv420p')
-    x264 = ['open-gop=%d' % (1 if o['open'] else 0)]
+    x264 = ['open-gop=%d' % (1 if o['open'] else 0)] + (['b-pyramid=normal'] if o['nobr'] else [])
     cmd += ['-c:v', o['vcodec'], '-preset', 'veryfast', '-crf', '30', '-pix_fmt', pix, '-threads', '2',
-            '-bf', str(o['bf']), '-g', str(o['gop'] * 25 if fps == '25' else int(round(o['gop'] * (24 if fps.startswith('24000') else 60)))),
+            '-bf', str(o['bf']), '-g', str(o['gop'] * 25 if fps == '25' else int(round(o['gop'] * (24 if fps.startswith('24000') else 60)))) if not o['nobr'] else str(int(round(2 * eval(fps)))),
             '-sc_threshold', '0', '-x264-params', ':'.join(x264)]
     if o['bf'] > 0: cmd += ['-b_strategy', '0']
     if o['kf']:
@@ -128,6 +139,9 @@ def build(out, name, dur=120):
     if r.returncode != 0:
         sys.stderr.write('FAIL %s: %s\n' % (name, r.stderr[-600:]))
         return None
+    if o['nobr']:
+        data, _pad = sps_nobr.strip(open(path, 'rb').read())
+        open(path, 'wb').write(data)
     return path
 
 if __name__ == '__main__':

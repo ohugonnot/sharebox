@@ -106,6 +106,8 @@ def measure_point(a, src, srcinfo, name, T, keep):
     f = M.fetch('127.0.0.1', a.port, gen['qs'], out, max_bytes=int(brate * a.secs * 1.05 + 400000), max_secs=a.maxsecs)
     res.update(status=f['status'], bytes=f['bytes'], ttfb_ms=None if f['ttfb'] is None else round(f['ttfb'] * 1000), A=round(gen['A'], 4))
     if f['status'] != 200 or f['bytes'] < 20000: return res
+    if a.client != 'transcode':
+        res['oracle'] = M.frame_oracle(out, a.fps or None)   # intervals between frames: 0 glued / 0 hole outside the edges
     # picture
     if a.client != 'transcode':
         al = M.align_video(src, srcinfo['start'], out, T if a.client == 'old' else T, win=16)

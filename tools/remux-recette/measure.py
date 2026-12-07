@@ -111,6 +111,27 @@ def decode_barcode(out, fps, nframes=50, skip=0):
         res.append((ts[i], n))
     return res
 
+def frame_oracle(path, fps=None, tail=8, lead=1):
+    """Interval oracle of a produced video stream: sorted pts of the frames, intervals classed against the nominal period.
+    normal = within 2.1 ms of 1/fps; glued = under a quarter period (two frames nearly on the same instant); hole = over 1.5 period.
+    Edges (the first `lead` intervals, the last `tail`: a `-t` cut leaves the last frames of display order out) are counted apart:
+    glued_inner / holes_inner are what must be 0. Also dts > pts and non monotone dts (decode order)."""
+    cmd = [FFPROBE, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=avg_frame_rate:packet=pts_time,dts_time', '-of', 'json', path]
+    j = json.loads(run(cmd, timeout=300).stdout)
+    pk = [p for p in j.get('packets', []) if p.get('pts_time') not in (None, 'N/A')]
+    if fps is None:
+        a, b = j['streams'][0]['avg_frame_rate'].split('/'); fps = int(a) / int(b)
+    fr = 1.0 / fps
+    pts = sorted(float(p['pts_time']) for p in pk)
+    d = [y - x for x, y in zip(pts, pts[1:])]
+    inner = d[lead:max(lead, len(d) - tail)]
+    dts = [float(p['dts_time']) for p in pk if p.get('dts_time') not in (None, 'N/A')]
+    return dict(frames=len(pk), normal=sum(1 for x in d if abs(x - fr) <= 0.0021), glued=sum(1 for x in d if x < 0.25 * fr),
+                holes=sum(1 for x in d if x > 1.5 * fr), glued_inner=sum(1 for x in inner if x < 0.25 * fr),
+                holes_inner=sum(1 for x in inner if x > 1.5 * fr),
+                dts_gt_pts=sum(1 for p in pk if p.get('dts_time') not in (None, 'N/A') and float(p['dts_time']) > float(p['pts_time']) + 1e-9),
+                dts_non_monotone=sum(1 for x, y in zip(dts, dts[1:]) if y <= x))
+
 # ---- sound -----------------------------------------------------------------
 def decode_audio(path, ss=None, t=None, stream='a:0', resync=False, rate=8000):
     cmd = [FFMPEG, '-nostdin', '-v', 'error']

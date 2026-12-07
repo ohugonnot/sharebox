@@ -100,6 +100,62 @@ class FfmpegBuildersTest extends TestCase
         $this->assertStringContainsString('-hwaccel_output_format vaapi', $a);
     }
 
+    // ── buildRemuxCmd: reordering the container does not declare ────────
+
+    /** @return array<string,mixed> what remux_parse_start_info() gives for a repaired file (Eyeshield-like, 24 i/s) */
+    private function fixInfo(float $offsetPrev = -0.167): array
+    {
+        return ['prev' => 0.0, 'delay' => 0.167, 'offsetPrev' => $offsetPrev, 'ss' => 0.136, 'reorder' => 'fix', 'dtsShift' => 458, 'tb' => '1/1000'];
+    }
+
+    public function testRemuxReadsTheVideoInStrictModeBeforeTheFirstInputOnly(): void
+    {
+        $cmd = buildRemuxCmd('/m/a.mkv', 1, true, 20.141, '/tmp/x.log', '', 20.0);       // seek: two inputs
+        $this->assertSame(1, substr_count($cmd, '-strict:v strict'));
+        $this->assertLessThan(strpos($cmd, "-i '/m/a.mkv'"), strpos($cmd, '-strict:v strict'), 'an input option goes before the -i it applies to');
+        $first = strpos($cmd, ' -i ');
+        $second = strpos($cmd, ' -i ', $first + 1);
+        $this->assertNotFalse($second, 'sound on its own input after a seek');
+        $this->assertLessThan($first, strpos($cmd, '-strict:v strict'), 'not on the second (sound) input');
+        $this->assertStringContainsString('-strict:v strict', buildRemuxCmd('/m/a.mkv', 0, true, null, '/tmp/x.log'), 'always: no effect on files that declare their depth');
+        $this->assertStringNotContainsString('-strict', buildFfmpegInputArgs('/m/a.mkv'), 'the transcode and HLS paths are untouched');
+    }
+
+    public function testRemuxShiftsTheDtsOnlyInRepairMode(): void
+    {
+        $fix = buildRemuxCmd('/m/a.mkv', 0, true, 5.136, '/tmp/x.log', '', 4.9, $this->fixInfo(4.9));
+        $this->assertStringContainsString('-c:v copy -bsf:v setts=pts=PTS:dts=DTS+458', $fix);
+        $this->assertStringNotContainsString('setts', buildRemuxCmd('/m/a.mkv', 0, true, 5.136, '/tmp/x.log', '', 4.9));
+        $none = ['reorder' => 'none', 'dtsShift' => 0, 'delay' => 0.083, 'offsetPrev' => 4.9, 'prev' => 5.0, 'ss' => 5.136];
+        $this->assertStringNotContainsString('setts', buildRemuxCmd('/m/a.mkv', 0, true, 5.136, '/tmp/x.log', '', 4.9, $none));
+        $this->assertStringNotContainsString('-bsf:v', buildRemuxCmd('/m/a.mkv', 0, true, 5.136, '/tmp/x.log', '', 4.9, $none));
+    }
+
+    public function testStartFromZeroOfARepairedFileDelaysTheInputByTheDelay(): void
+    {
+        $cmd = buildRemuxCmd('/m/a.mkv', 0, true, null, '/tmp/x.log', '', null, $this->fixInfo());
+        $this->assertStringContainsString("-itsoffset '0.167' -strict:v strict", $cmd);
+        $this->assertSame(1, substr_count($cmd, ' -i '), 'one input');
+        $this->assertStringContainsString('setts=pts=PTS:dts=DTS+458', $cmd);
+    }
+
+    public function testStartFromZeroOfAHealthyFileKeepsItsCommandToTheByte(): void
+    {
+        foreach ([0.083, 0.1, 0.0] as $delay) {   // up to 0.1 s: nothing moves (a 4 frames delay at 24 i/s is 0.167)
+            $info = ['reorder' => 'none', 'dtsShift' => 0, 'delay' => $delay, 'offsetPrev' => -$delay, 'prev' => 0.0, 'ss' => 0.002];
+            $with = buildRemuxCmd('/m/a.mkv', 0, true, null, '/tmp/x.log', '', null, $info);
+            $this->assertSame(buildRemuxCmd('/m/a.mkv', 0, true, null, '/tmp/x.log'), $with, "delay $delay");
+            $this->assertStringNotContainsString('-itsoffset', $with);
+        }
+    }
+
+    public function testNoStartOffsetWhenTheStreamIsStartedBySeeking(): void
+    {
+        $cmd = buildRemuxCmd('/m/a.mkv', 0, true, 5.136, '/tmp/x.log', '', 4.9, $this->fixInfo(4.9));
+        $this->assertSame(1, substr_count($cmd, '-itsoffset'), 'only the existing sound/picture alignment one');
+        $this->assertStringContainsString("-itsoffset '0.236'", $cmd);
+    }
+
     // ── buildFmp4MuxerArgs ──────────────────────────────────────────────
 
     public function testFmp4MuxerHasFragmentFlags(): void

@@ -145,6 +145,168 @@ class RemuxStartInfoTest extends TestCase
         $this->assertSame(30.0, $i['next']);
     }
 
+    // ── Reordering the container does not declare (Eyeshield 21 Kai): repair mode ───────────────────────────────
+
+    /**
+     * Window of a Matroska file as `ffprobe -strict:v strict` prints it for H.264 whose SPS declares no reordering and
+     * whose start holds no B-frame: has_b_frames = D (the level's bound), packets in decode order (I P B B B pattern, the
+     * middle B is a reference), the first D packets carry no dts, the next ones the sorted pts delayed by D packets.
+     * Times are whole ticks of the stream's time base, like Matroska's.
+     * @return array<string,mixed>
+     */
+    private function nobr(int $D = 15, int $n = 24, int $d = 1, string $tb = '1/1000', int $frames = 300, float $first = 20.0, string $fmt = 'matroska,webm', string $pattern = 'bf3', bool $tight = false): array
+    {
+        $tickRate = (int)explode('/', $tb)[1];
+        // $tight: frames 100..139 are 30 ms apart whatever the cadence (a burst tighter than the nominal period)
+        $tick = function (int $i) use ($first, $tickRate, $d, $n, $tight): int {
+            $t = (int)round($first * $tickRate) + (int)round($i * $d * $tickRate / $n);
+            return $tight && $i >= 100 ? $t - (int)round(max(0, min($i, 140) - 100) * ($d / $n - 0.030) * $tickRate) : $t;
+        };
+        $order = [0];
+        if ($pattern === 'pyr16') {
+            for ($g = 1; $g * 16 < $frames; $g++) foreach ([16, 8, 4, 2, 1, 3, 6, 5, 7, 12, 10, 9, 11, 14, 13, 15] as $o) $order[] = 16 * ($g - 1) + $o;
+        } else {
+            for ($g = 1; $g * 4 < $frames; $g++) array_push($order, 4 * $g, 4 * $g - 2, 4 * $g - 3, 4 * $g - 1);
+        }
+        $ptsTicks = array_map($tick, $order);
+        $sorted = $ptsTicks;
+        sort($sorted);
+        $fmtT = fn(int $t) => sprintf('%.6f', $t / $tickRate);
+        $packets = [];
+        foreach ($ptsTicks as $k => $t) {
+            $p = ['pts_time' => $fmtT($t), 'flags' => $order[$k] % 48 === 0 ? 'K__' : '___'];
+            if ($k >= $D) $p['dts_time'] = $fmtT($sorted[$k - $D]);
+            $packets[] = $p;
+        }
+        return [
+            'format' => ['start_time' => sprintf('%.6f', $first), 'format_name' => $fmt],
+            'streams' => [['has_b_frames' => $D, 'avg_frame_rate' => "$n/$d", 'r_frame_rate' => "$n/$d", 'time_base' => $tb]],
+            'packets' => $packets,
+        ];
+    }
+
+    public function testEyeshieldLikeWindowIsRepairedWithAFourFramesDelay(): void
+    {
+        $j = $this->nobr(15, 24, 1);
+        $i = remux_parse_start_info($j, 5.0);
+        $this->assertNotNull($i);
+        $this->assertSame('fix', $i['reorder']);
+        $this->assertSame(458, $i['dtsShift']);
+        $this->assertSame('1/1000', $i['tb']);
+        $this->assertSame(0.167, $i['delay']);
+        $this->assertSame(round($i['prev'] - 0.167, 4), $i['offsetPrev']);
+        $this->assertEqualsWithDelta($i['prev'] + 3 / 23 + 0.006, $i['ss'], 0.0006);
+        $this->assertSame(round($i['next'] - 0.167, 4), $i['offsetNext'], 'the same delay for the next keyframe');
+    }
+
+    /** @return array<string, array{int,int,int,int,int,float}> D, n, d, shift, delay in ms */
+    public static function cadences(): array
+    {
+        $o = [];
+        foreach ([[9, 24, 1, 208, 0.167], [15, 24, 1, 458, 0.167], [9, 24000, 1001, 208, 0.167], [15, 24000, 1001, 458, 0.168],
+                  [9, 25, 1, 200, 0.16], [15, 25, 1, 440, 0.16], [9, 30000, 1001, 166, 0.134], [15, 30000, 1001, 367, 0.134],
+                  [9, 30, 1, 166, 0.134], [15, 30, 1, 366, 0.134], [9, 60, 1, 83, 0.067], [15, 60, 1, 183, 0.067]] as $c) {
+            $o["D={$c[0]} {$c[1]}/{$c[2]}"] = $c;
+        }
+        return $o;
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('cadences')]
+    public function testShiftAndDelayForEveryCadence(int $D, int $n, int $d, int $shift, float $delay): void
+    {
+        $i = remux_parse_start_info($this->nobr($D, $n, $d), 5.0, $why);
+        $this->assertNotNull($i, (string)$why);
+        $this->assertSame('fix', $i['reorder']);
+        $this->assertSame($shift, $i['dtsShift']);
+        $this->assertSame($delay, $i['delay']);
+    }
+
+    public function testDelayIsRoundedUpToTheMillisecond(): void
+    {
+        // 23.976 i/s, D = 15: 626 ticks - 458 = 168 ms exactly. Same file at 90 kHz: 56306 - 41214 ticks = 167.7 ms -> 168.
+        $i = remux_parse_start_info($this->nobr(15, 24000, 1001, '1/90000'), 5.0, $why);
+        $this->assertNotNull($i, (string)$why);
+        $this->assertSame(0.168, $i['delay']);
+        $this->assertGreaterThanOrEqual((15 * 1001 / 24000) - (11 * 1001 / 24000) - 1e-9, $i['delay'], 'never below the real delay');
+    }
+
+    /** @return array<string, array{int,string,int,int}> D, format, expected shift... */
+    public static function noRepair(): array
+    {
+        return ['D=2 mkv' => [2, 'matroska,webm'], 'D=4 mkv' => [4, 'matroska,webm'], 'D=15 mp4' => [15, 'mov,mp4,m4a,3gp,3g2,mj2'], 'D=15 mpegts' => [15, 'mpegts']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('noRepair')]
+    public function testHealthyOrNonMatroskaFilesAreLeftAlone(int $D, string $fmt): void
+    {
+        $j = $this->nobr($D, 24, 1, '1/1000', 300, 20.0, $fmt);
+        $i = remux_parse_start_info($j, 5.0, $why);
+        $this->assertNotNull($i, (string)$why);
+        $this->assertSame('none', $i['reorder']);
+        $this->assertSame(0, $i['dtsShift']);
+        // the delay is what the code computed before: the key packet has no dts, so D frames
+        $this->assertSame(round($D / 24, 4), $i['delay']);
+    }
+
+    public function testTheSameFileGivesTheSameDelayWhateverTheWindow(): void
+    {
+        // a window starting on the first key (no B yet in the real file: here simulated by the same list) and one 20 s later
+        $a = remux_parse_start_info($this->nobr(15, 24, 1, '1/1000', 300, 20.0), 5.0);
+        $b = remux_parse_start_info($this->nobr(15, 24, 1, '1/1000', 300, 1000.0), 5.0);
+        $this->assertNotNull($a);
+        $this->assertNotNull($b);
+        $this->assertSame($a['delay'], $b['delay']);
+        $this->assertSame($a['dtsShift'], $b['dtsShift']);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function refusals(): array
+    {
+        return ['unknown cadence 0/0' => ['fps0'], 'cadence out of range' => ['fps200'], 'median interval off the nominal one' => ['cadence'],
+                'packet tighter than the shift allows' => ['sim'], 'depth 4 measured' => ['depth4'],
+                'no time base' => ['notb'], 'window too short' => ['short']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('refusals')]
+    public function testRepairIsRefusedWhenItCannotBeGuaranteed(string $case): void
+    {
+        $j = $this->nobr(15, 24, 1);
+        switch ($case) {
+            case 'fps0': $j['streams'][0]['avg_frame_rate'] = '0/0'; $reason = 'fps'; break;
+            case 'fps200': $j['streams'][0]['avg_frame_rate'] = '200/1'; $reason = 'fps'; break;
+            case 'notb': unset($j['streams'][0]['time_base']); $reason = 'timebase'; break;
+            case 'short': $j['packets'] = array_slice($j['packets'], 0, 3); $reason = 'window'; break;
+            case 'cadence':
+                // announced 24/1, really 25 i/s: the median interval is 40 ms, not 41.7
+                $j = $this->nobr(15, 25, 1);
+                $j['streams'][0]['avg_frame_rate'] = '24/1';
+                $reason = 'cadence';
+                break;
+            case 'sim': $j = $this->nobr(15, 24, 1, '1/1000', 300, 20.0, 'matroska,webm', 'bf3', true); $reason = 'sim'; break;
+            case 'depth4': $j = $this->nobr(15, 24, 1, '1/1000', 300, 20.0, 'matroska,webm', 'pyr16'); $reason = 'depth'; break;
+            default: $this->fail($case);
+        }
+        $why = null;
+        $this->assertNull(remux_parse_start_info($j, 5.0, $why), "case $case must be refused");
+        $this->assertStringContainsString($reason, (string)$why);
+    }
+
+    public function testFilesNotRepairedAreNeverRefusedForTheirCadence(): void
+    {
+        // variable cadence outside the repair mode: behaviour kept (no refusal, no repair)
+        $j = $this->mkv(0.0);
+        $j['streams'][0]['avg_frame_rate'] = '0/0';
+        $this->assertNotNull(remux_parse_start_info($j, 15.0));
+    }
+
+    public function testStartLookupAsksFfprobeInStrictModeWithTheTimeBase(): void
+    {
+        $src = (string)file_get_contents(__DIR__ . '/../functions.php');
+        $this->assertSame(1, preg_match("/function remux_start_lookup.*?\\n}\\n/s", $src, $m));
+        $this->assertStringContainsString('-strict:v strict', $m[0]);
+        $this->assertStringContainsString('time_base', $m[0]);
+    }
+
     /** @return array<string, array{mixed, string}> */
     public static function modes(): array
     {

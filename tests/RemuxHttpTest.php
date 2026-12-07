@@ -83,6 +83,8 @@ class RemuxHttpTest extends TestCase
         self::startServer('failff', 'on', self::$work . '/failbin:');
         self::startServer('offthenon', 'on', '', 'off');
         self::startServer('waitshort', 'on', '', 'on');   // same work dir as 'on' (same lock files), waits 2 s for a pre-cache   // same database as 'off', mode switched on afterwards
+        // SPS without declared reordering, nothing but keyframes in the first second (see RemuxReorderFfmpegTest), and a variable cadence one
+        self::sh('python3 ' . escapeshellarg(realpath(__DIR__ . '/../tools/remux-recette/fixtures.py')) . ' ' . escapeshellarg(self::$syn) . ' nobr_24 nobr_vfr --dur 20');
         // H.264 in AVI: ffprobe answers, without any usable keyframe time (pts N/A)
         self::sh('ffmpeg -nostdin -v error -y -i ' . escapeshellarg(self::$syn . '/film.mkv') . ' -c:v libx264 -preset ultrafast -bf 0 -an ' . escapeshellarg(self::$syn . '/old.avi'));
     }
@@ -420,6 +422,84 @@ class RemuxHttpTest extends TestCase
         [$code, $body] = $this->get('on', 'p=broken.mkv&stream=remux&audio=0&start=5', 0, 15);
         $this->assertSame(503, $code);
         $this->assertSame('remux_start_unknown', json_decode($body, true)['error'] ?? null);
+    }
+
+    // ── reordering the container does not declare ──
+
+    /** @return array{glued:int, holes:int, frames:int} intervals between the frames of a served stream (edges left out) */
+    private function oracleOf(string $body, string $name): array
+    {
+        $f = self::$work . '/' . $name . '.mp4';
+        file_put_contents($f, $body);
+        $j = json_decode(self::sh('ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of json ' . escapeshellarg($f)), true);
+        $pts = array_map(fn($p) => (float)$p['pts_time'], array_filter($j['packets'] ?? [], fn($p) => isset($p['pts_time'])));
+        sort($pts);
+        $d = [];
+        for ($i = 1; $i < count($pts); $i++) $d[] = $pts[$i] - $pts[$i - 1];
+        $d = array_slice($d, 1, max(0, count($d) - 17));
+        return ['glued' => count(array_filter($d, fn($x) => $x < 0.25 / 24)), 'holes' => count(array_filter($d, fn($x) => $x > 1.5 / 24)), 'frames' => count($pts)];
+    }
+
+    public function testKeyframeAndStreamAnnounceAndServeTheSameDelayOnAnUndeclaredReordering(): void
+    {
+        $k = $this->json('on', 'p=nobr_24.mkv&keyframe=7.3&mode=remux');
+        $this->assertTrue($k['ok']);
+        $this->assertSame('fix', $k['reorder']);
+        $this->assertSame(0.167, $k['delay'], 'four frames at 24 i/s, not the 15 of the level');
+        $this->assertSame(458, $k['dtsShift']);
+        [$code, $body] = $this->get('on', 'p=nobr_24.mkv&stream=remux&audio=0&start=' . $k['prev'], 0, 40);
+        $this->assertSame(200, $code);
+        $o = $this->oracleOf($body, 'reorder_k');
+        $this->assertSame(0, $o['glued'], 'no glued frame: ' . json_encode($o));
+        $this->assertSame(0, $o['holes']);
+        $log = (string)@file_get_contents(self::$servers['on']['work'] . '/stream.log');
+        $this->assertStringContainsString('delay=0.167', $log);
+    }
+
+    public function testStreamFromTheBeginningOfAnUndeclaredReorderingIsRepairedToo(): void
+    {
+        [$code, $body] = $this->get('on', 'p=nobr_24.mkv&stream=remux&audio=0', 0, 40);
+        $this->assertSame(200, $code);
+        $o = $this->oracleOf($body, 'reorder_0');
+        $this->assertSame(0, $o['glued'], 'no glued frame from 0: ' . json_encode($o));
+        $this->assertSame(0, $o['holes']);
+        $f = self::$work . '/reorder_0.mp4';
+        $ap = json_decode(self::sh('ffprobe -v error -select_streams a:0 -read_intervals %+#3 -show_entries packet=pts_time -of json ' . escapeshellarg($f)), true)['packets'] ?? [];
+        $this->assertLessThan(0.05, (float)$ap[1]['pts_time'] - (float)$ap[0]['pts_time'], 'no hole at the head of the sound');
+        $this->assertLessThan(0.05, (float)$ap[0]['pts_time'], 'the sound starts with the stream');
+    }
+
+    public function testAnUnguaranteedRepairIsAnUnknownStartNotAGuess(): void
+    {
+        $this->assertFalse($this->json('on', 'p=nobr_vfr.mkv&keyframe=7.3&mode=remux')['ok']);
+        foreach (['&start=7.3', ''] as $q) {
+            [$code, $body] = $this->get('on', 'p=nobr_vfr.mkv&stream=remux&audio=0' . $q, 0, 15);
+            $this->assertSame(503, $code, "start '$q'");
+            $this->assertSame('remux_start_unknown', json_decode($body, true)['error'] ?? null);
+        }
+        $log = (string)@file_get_contents(self::$servers['on']['work'] . '/stream.log');
+        $this->assertMatchesRegularExpression('/REMUX reorder refused \| reason=\S+ \| nobr_vfr\.mkv/', $log);
+        $p = $this->json('on', 'p=nobr_vfr.mkv&probe=1');
+        $this->assertNull($p['videoDelay'], 'the player does not remux this file');
+        $this->assertSame('refused', $p['startLookup']);
+    }
+
+    public function testProbeAnnouncesTheRepairedDelayAndOlderCacheEntriesAreReadAgain(): void
+    {
+        $p = $this->json('on', 'p=nobr_24.mkv&probe=1');
+        $this->assertSame(0.167, $p['videoDelay']);
+        $this->assertSame(2, $p['remuxRev']);
+        $this->assertSame('fix', $p['reorder']);
+        $this->assertSame(458, $p['dtsShift']);
+        // an entry written before this change (no remuxRev, delay 0): it would keep the file 167 ms out of sync
+        $db = new PDO('sqlite:' . self::$servers['on']['work'] . '/share.db');
+        $old = $p;
+        unset($old['remuxRev'], $old['reorder'], $old['dtsShift']);
+        $old['videoDelay'] = 0.0;
+        $db->prepare('UPDATE probe_cache SET result = ? WHERE path LIKE ?')->execute([json_encode($old), '%/nobr_24.mkv']);
+        $again = $this->json('on', 'p=nobr_24.mkv&probe=1');
+        $this->assertSame(0.167, $again['videoDelay'], 'the stale entry is not served');
+        $this->assertSame(2, $again['remuxRev']);
     }
 
     // ── client leaves ──

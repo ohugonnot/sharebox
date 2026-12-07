@@ -111,4 +111,27 @@ class RemuxLookupFakeProbeTest extends TestCase
         chmod($this->dir . '/ffprobe', 0755);
         $this->assertTrue(remux_start_lookup('/dev/null', 0.0)['failed']);
     }
+
+    public function testFfprobeIsAskedInStrictModeWithTheTimeBaseAndCadence(): void
+    {
+        $this->fake([$this->answer([[3.0, 'K__'], [3.04, '___']])]);
+        remux_start_info('/dev/null', 3.5);
+        $call = $this->calls()[0] ?? '';
+        $this->assertStringContainsString('-strict:v strict', $call, 'the decoder derives the reordering depth from the level when the SPS is silent');
+        $this->assertStringContainsString('time_base', $call);
+        $this->assertStringContainsString('avg_frame_rate', $call);
+        $this->assertSame(1, preg_match('/-strict:v strict .*-i|-strict:v strict/', $call));
+    }
+
+    public function testARefusedRepairIsLoggedWithItsReasonAndReportedAsRefusedNotFailed(): void
+    {
+        $pk = [];
+        for ($i = 0; $i < 60; $i++) $pk[] = ['pts_time' => sprintf('%.6f', $i * 0.0417), 'flags' => $i === 0 ? 'K__' : '___'];
+        $this->fake([['format' => ['start_time' => '0', 'format_name' => 'matroska,webm'],
+                      'streams' => [['has_b_frames' => 15, 'avg_frame_rate' => '0/0', 'time_base' => '1/1000']], 'packets' => $pk]]);
+        $r = remux_start_lookup('/dev/null', 0.0);
+        $this->assertNull($r['info']);
+        $this->assertFalse($r['failed'], 'ffprobe answered: this will not change');
+        $this->assertSame('fps', $r['refused']);
+    }
 }

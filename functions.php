@@ -1235,7 +1235,7 @@ function hasAudioTrack(PDO $db, string $path): bool {
  *                          requis pour que scale_vaapi reçoive des frames déjà sur GPU.
  *                          Ignoré pour les autres backends (décodage CPU standard).
  */
-function buildFfmpegInputArgs(string $filePath, string $seekBefore = '', string $hwEncoder = 'none'): string {
+function buildFfmpegInputArgs(string $filePath, string $seekBefore = '', string $hwEncoder = 'none', string $inputOpts = ''): string {
     $hwFlags = '';
     if ($hwEncoder === 'vaapi') {
         $vaapiDevice = defined('FFMPEG_VAAPI_DEVICE') ? FFMPEG_VAAPI_DEVICE : '/dev/dri/renderD128';
@@ -1246,7 +1246,7 @@ function buildFfmpegInputArgs(string $filePath, string $seekBefore = '', string 
     // interprète cette coupure comme un `ended` légitime.
     // ionice -n 0 : un stream actif prend le disque devant les rtorrent (prio 4) ; pas de
     // stream = pas de ffmpeg, les torrents gardent 100%. Le frein global, c'est adaptive-qos.
-    return 'timeout 14400 ionice -c 2 -n 0 nice -n 5 ffmpeg -nostdin' . $seekBefore . $hwFlags . ' -thread_queue_size 512 -fflags +genpts+discardcorrupt -i ' . escapeshellarg($filePath);
+    return 'timeout 14400 ionice -c 2 -n 0 nice -n 5 ffmpeg -nostdin' . $seekBefore . $hwFlags . $inputOpts . ' -thread_queue_size 512 -fflags +genpts+discardcorrupt -i ' . escapeshellarg($filePath);
 }
 
 /**
