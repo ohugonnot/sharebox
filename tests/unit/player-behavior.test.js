@@ -211,7 +211,7 @@ test('R3-B: an image subtitle burnt during a passing transcode: leaving it bring
 });
 
 test('R3-A: the mode button during a passing transcode makes the transcode the viewer\'s choice (no silent return to the remux)', async () => {
-  const p = await started(); // 720 p source: the button cycles transcode qualities
+  const p = await started({ storage: { pref_quality: '480' } }); // 720 p source at 480: the button goes to the next transcode quality
   await p.playing(120);
   await jumpTo(p, 0.5); await answerKeyframe(p, { ok: false, reason: 'busy' }); await p.playing(120);
   const modeBtn = p.created.find((e) => e.title === 'Cliquer pour changer le mode de lecture');
@@ -311,4 +311,38 @@ test('bonus: the old stream playing again during the keyframe wait does not conf
   await p.key('k'); await p.playing(120);     // old stream resumed: 'playing' again
   await p.tick(3500);                         // the confirmation timers fire while the wait lasts
   assert.equal(p.state().confirmed, '', 'not confirmed by the old stream');
+});
+
+// ---- the way back to the remux once the viewer left it (lot 4 listening, 07/12/2026)
+const PROBE_EAC3 = Object.assign({}, PROBE_H264, { audio: [{ index: 0, codec: 'eac3', start: -0.005, label: 'FR' }] });
+const modeBtnOf = (p) => p.created.find((e) => e.title === 'Cliquer pour changer le mode de lecture');
+
+test('quality menu: "Original (remux)" brings the remux back after a quality was chosen, and is saved', async () => {
+  const p = createPlayer(); await p.answerProbe(PROBE_EAC3); await p.tick(10); await p.playing(120);
+  const q = p.select('quality');
+  assert.ok(q.children.some((o) => o.value === 'remux'), 'the option exists for an opt-in browser');
+  q.value = '480'; q.dispatch('change'); await p.tick(10);
+  assert.match(lastSrc(p), /stream=transcode/);
+  await p.playing(120);
+  const kf = p.keyframeReqs().length;
+  q.value = 'remux'; q.dispatch('change'); await p.tick(10);
+  assert.equal(p.state().mode, 'remux');
+  assert.equal(p.state().confirmed, 'remux');
+  assert.ok(p.keyframeReqs().length > kf || /stream=remux/.test(lastSrc(p)), 'a remux start (keyframe asked, or a remux stream from 0)');
+  assert.equal(q.value, 'remux', 'the menu shows the remux');
+});
+
+test('mode button on a file the browser cannot read natively: after the last quality, back to the remux (not an endless quality loop)', async () => {
+  const p = createPlayer(); await p.answerProbe(PROBE_EAC3); await p.tick(10); await p.playing(120);
+  const btn = modeBtnOf(p);
+  const seen = [];
+  for (let i = 0; i < 5; i++) { btn.dispatch('click'); await p.tick(10); await p.playing(120); seen.push(p.state().mode); }
+  assert.equal(seen[0], 'transcode', 'remux -> first quality');
+  assert.ok(seen.slice(1).includes('remux'), 'the cycle comes back to the remux: ' + seen.join(','));
+});
+
+test('no remux option without the opt-in', async () => {
+  const p = createPlayer({ config: { remuxMode: 'off' } }); await p.answerProbe(PROBE_EAC3); await p.tick(10);
+  const q = p.select('quality');
+  assert.ok(q && !q.children.some((o) => o.value === 'remux'));
 });

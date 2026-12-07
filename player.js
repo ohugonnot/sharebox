@@ -484,6 +484,26 @@ function plog(tag, msg, data) {
     function remuxPossible(d) {
         return REMUX_ENABLED && PlayerSeek.remuxEligible(d, {maxKbps: REMUX_MAX_KBPS, burnSub: S.burnSub, filter: S.filter, audioIdx: S.audioIdx, hls: useHLS});
     }
+    // The viewer asks for the remux (quality menu or mode button): no burnt subtitle, no filter, nothing sticky.
+    // A track the remux cannot carry (codec, bitrate) keeps the transcode and says so.
+    function chooseRemux() {
+        var pos = playPos();
+        S.preBurnMode = ''; S.pageSticky = false; S.tmpMode = ''; S.stallCount = 0;
+        if (S.burnSub >= 0) { S.burnSub = -1; Subs.cues = []; if (Subs._div) Subs._div.textContent = ''; }
+        if (S.filter !== 'none') { S.filter = 'none'; var fSel = trackBar.querySelector('select[data-track="filter"]'); if (fSel) fSel.value = 'none'; }
+        if (!(probeData && remuxPossible(probeData))) {
+            hint.textContent = 'Remux impossible pour cette piste'; hint.className = 'player-hint';
+            syncQualitySelect(); return;
+        }
+        S.step = S.confirmed = 'remux';
+        hint.textContent = ''; updateModeUI(); saveCfg(); startStream(pos);
+    }
+    function syncQualitySelect() {
+        var qSel = trackBar && trackBar.querySelector('select[data-track="quality"]');
+        if (!qSel) return;
+        var hasR = !!qSel.querySelector('option[value="remux"]');
+        qSel.value = (curMode() === 'remux' && hasR) ? 'remux' : String(S.quality);
+    }
     // Last step of every start: point the <video> at the stream.
     function loadSource(mode, urlStart, forcePaused) {
         S.hasFailed = false;
@@ -1169,6 +1189,7 @@ function plog(tag, msg, data) {
         var cls   = m === 'remux' ? 'm-remux' : m === 'transcode' ? 'm-transcode' : 'm-native';
         modeBtn.textContent = label;
         modeBtn.className = 'mode-badge ' + cls;
+        syncQualitySelect();
     }
 
     // ── Probe → sélecteurs de piste ──────────────────────────────────────────
@@ -1236,8 +1257,15 @@ function plog(tag, msg, data) {
                 hasControls = true;
                 var lbl3 = document.createElement('label'); lbl3.textContent = 'Qualit\u00E9 :';
                 var sel3 = document.createElement('select'); sel3.className = 'track-select'; sel3.title = 'Qualit\u00E9'; sel3.setAttribute('aria-label', 'Qualit\u00E9 vid\u00E9o'); sel3.dataset.track = 'quality';
-                qs.forEach(function(q) { var o = document.createElement('option'); o.value = q; o.textContent = q + 'p'; if (q === S.quality) o.selected = true; sel3.appendChild(o); });
+                if (REMUX_ENABLED) {
+                    // The way back to the remux once a quality was chosen (opt-in browsers only): the source picture, copied.
+                    var oR = document.createElement('option'); oR.value = 'remux'; oR.textContent = 'Original (remux)';
+                    if (curMode() === 'remux') oR.selected = true;
+                    sel3.appendChild(oR);
+                }
+                qs.forEach(function(q) { var o = document.createElement('option'); o.value = q; o.textContent = q + 'p'; if (q === S.quality && curMode() !== 'remux') o.selected = true; sel3.appendChild(o); });
                 sel3.addEventListener('change', function() {
+                    if (sel3.value === 'remux') { chooseRemux(); return; }
                     S.quality = parseInt(sel3.value, 10) || 720; S.confirmed = 'transcode'; S.preBurnMode = ''; S.tmpMode = '';
                     plog('TRACK', 'quality changed → ' + S.quality + 'p');
                     hint.textContent = 'Transcodage ' + S.quality + 'p...'; hint.className = 'player-hint transcoding';
@@ -1720,7 +1748,7 @@ function plog(tag, msg, data) {
             var pos = playPos(), m = curMode();
             S.preBurnMode = ''; S.pageSticky = false; // an explicit choice of the viewer
             if (S.tmpMode) { S.tmpMode = ''; S.step = S.confirmed = 'transcode'; } // the passing transcode becomes what the label says
-            // Cycle : native → [remux si MKV+activé] → x264-480p → x264-720p → x264-1080p → native
+            // Cycle : native → [remux si possible] → x264-480p → … → x264-max → native (ou remux si le fichier n'est pas lisible en natif)
             var allQ = [480, 576, 720, 1080].filter(function(q) { return q <= (S.videoHeight || 1080); });
             var probeNative = probeData ? chooseModeFromProbe(probeData) === 'native' : true;
             if (m === 'native')         { S.step = S.confirmed = (probeData && remuxPossible(probeData)) ? 'remux' : 'transcode'; S.quality = allQ[0] || 480; }
@@ -1730,6 +1758,7 @@ function plog(tag, msg, data) {
                 if (qi < 0) { S.quality = allQ[0] || 480; }
                 else if (qi < allQ.length - 1) { S.quality = allQ[qi + 1]; }
                 else if (probeNative) { S.step = S.confirmed = 'native'; S.quality = 720; S.filter = 'none'; var fSel = trackBar.querySelector('select[data-track="filter"]'); if (fSel) fSel.value = 'none'; saveCfg(); startStream(pos); return; }
+                else if (REMUX_ENABLED && probeData && PlayerSeek.remuxEligible(probeData, {maxKbps: REMUX_MAX_KBPS, burnSub: -1, filter: 'none', audioIdx: S.audioIdx, hls: useHLS})) { chooseRemux(); return; } // not native: the cycle comes back through the remux
                 else { S.quality = allQ[0] || 480; } // Boucle sur les qualités sans passer par natif
             }
             // Reset burnSub et stallCount (éviter que les stalls du mode précédent imposent un long timeout)
