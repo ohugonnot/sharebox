@@ -20,6 +20,8 @@ if ($row = $cached->fetch()) {
     if (!$startMissing && isset($decoded['isMP4']) && isset($decoded['isMKV']) && isset($decoded['pixFmt']) && array_key_exists('videoDelay', $decoded) && array_key_exists('videoStart', $decoded)) {
         stream_log('PROBE cache-hit | ' . basename($resolvedPath) . ' | codec=' . ($decoded['videoCodec'] ?? '?') . ' h=' . ($decoded['videoHeight'] ?? '?') . ' audio=' . count($decoded['audio'] ?? []) . ' subs=' . count($decoded['subtitles'] ?? []));
         echo $row['result'];
+        // The cached probe may predate the pre-cache (or it was cleaned): fetch the missing text tracks in the background
+        subtitle_precache_spawn($db, $resolvedPath, (int)$mtime, $decoded['subtitles'] ?? []);
         exit;
     }
 }
@@ -115,36 +117,8 @@ echo $result;
     releaseProbeSlot($probeFp);
 }
 
-// Pré-cache du PREMIER sous-titre texte en background (évite l'attente au premier clic)
-// Un seul pour ne pas lancer N ffmpeg en parallèle sur un gros fichier
-$firstTextSub = null;
-foreach ($subs as $s) { if ($s['type'] === 'text') { $firstTextSub = $s; break; } }
-if ($firstTextSub) {
-    $subCached = $db->prepare("SELECT 1 FROM subtitle_cache WHERE path = :p AND track = :t AND mtime = :m");
-    $s = $firstTextSub;
-    {
-        $subCached->execute([':p' => $resolvedPath, ':t' => $s['index'], ':m' => $mtime]);
-        if (!$subCached->fetch()) {
-            $logFile = ffmpeg_log_path();
-            $bgCmd = 'timeout ' . SUBTITLE_EXTRACT_TIMEOUT . ' ffmpeg -i ' . escapeshellarg($resolvedPath)
-                . ' -map 0:s:' . $s['index'] . ' -f webvtt pipe:1 -loglevel error 2>>' . escapeshellarg($logFile);
-            $dbPath = DB_PATH;
-            // Extraction + cache en background via un script inline
-            $shellCmd = '(' . $bgCmd . ') | php -r '
-                . escapeshellarg(
-                    '$vtt=file_get_contents("php://stdin");'
-                    . 'if(!$vtt)exit;'
-                    . '$db=new PDO("sqlite:' . $dbPath . '");'
-                    . '$db->exec("PRAGMA busy_timeout=5000");'
-                    . '$s=$db->prepare("INSERT OR REPLACE INTO subtitle_cache(path,track,mtime,vtt)VALUES(:p,:t,:m,:v)");'
-                    . '$s->execute([":p"=>' . var_export($resolvedPath, true) . ',":t"=>' . $s['index'] . ',":m"=>' . $mtime . ',":v"=>$vtt]);'
-                )
-                . ' >/dev/null 2>&1 &';
-            shell_exec($shellCmd);
-            stream_log('SUBTITLE bg-precache | track=' . $s['index'] . ' | ' . basename($resolvedPath));
-        }
-    }
-}
-// Les autres pistes seront extraites à la demande (cache on first request)
+// Pré-cache de TOUTES les pistes de sous-titres texte absentes du cache, en un seul passage ffmpeg détaché
+// (le fichier est lu une fois ; un verrou par fichier évite les doublons, subtitle.php l'attend au lieu de relire le fichier).
+subtitle_precache_spawn($db, $resolvedPath, (int)$mtime, $subs);
 
 exit;

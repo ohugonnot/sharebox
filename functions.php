@@ -1706,3 +1706,114 @@ function serve_file(string $path, string $contentType, string $disposition): voi
 
     exit;
 }
+
+// ── Pre-cache of the text subtitle tracks (one background ffmpeg pass for all of them) ──
+
+/** Lock file of the pre-cache of one file (flock held by the worker while it runs). */
+function subtitle_precache_lock_path(string $path): string {
+    return (defined('STREAM_SLOT_DIR') ? STREAM_SLOT_DIR : '/tmp') . '/sharebox_subprecache_' . md5($path) . '.lock';
+}
+
+/** Is a pre-cache running for this lock file? (non blocking probe of the lock, released at once) */
+function subtitle_precache_running(string $lockPath): bool {
+    $fp = @fopen($lockPath, 'c');
+    if (!$fp) return false;
+    $free = flock($fp, LOCK_EX | LOCK_NB);
+    if ($free) flock($fp, LOCK_UN);
+    fclose($fp);
+    return !$free;
+}
+
+/**
+ * ffmpeg command line: the file is opened ONCE and every wanted track goes to its own WebVTT file in $tmpDir (s<N>.vtt).
+ * Tracks are bounded (0..SUBTITLE_TRACK_MAX) and deduplicated; '' when there is nothing to do.
+ * @param list<int> $tracks
+ */
+function subtitle_precache_cmd(string $path, array $tracks, string $tmpDir, string $logFile): string {
+    $tracks = array_values(array_unique(array_filter(array_map('intval', $tracks), fn($n) => $n >= 0 && $n <= SUBTITLE_TRACK_MAX)));
+    if (!$tracks) return '';
+    $cmd = 'timeout ' . SUBTITLE_EXTRACT_TIMEOUT . ' ionice -c 3 nice -n 10 ffmpeg -nostdin -y -loglevel error -i ' . escapeshellarg($path);
+    foreach ($tracks as $n) $cmd .= ' -map 0:s:' . $n . ' -f webvtt ' . escapeshellarg(rtrim($tmpDir, '/') . '/s' . $n . '.vtt');
+    return $cmd . ' 2>>' . escapeshellarg($logFile);
+}
+
+/**
+ * The text tracks (indexes) of $textTracks that subtitle_cache does not hold for this file version.
+ * @param list<int> $textTracks
+ * @return list<int>
+ */
+function subtitle_precache_missing(PDO $db, string $path, int $mtime, array $textTracks): array {
+    $missing = [];
+    try {
+        $st = $db->prepare('SELECT 1 FROM subtitle_cache WHERE path = :p AND track = :t AND mtime = :m');
+        foreach (array_unique(array_map('intval', $textTracks)) as $t) {
+            if ($t < 0 || $t > SUBTITLE_TRACK_MAX) continue;
+            $st->execute([':p' => $path, ':t' => $t, ':m' => $mtime]);
+            if (!$st->fetch()) $missing[] = $t;
+        }
+    } catch (PDOException $e) { return []; }
+    return $missing;
+}
+
+/**
+ * The worker: takes the file's lock (non blocking: 3 = another pre-cache is running), runs the one-pass ffmpeg in a private
+ * temp dir, stores every valid WebVTT (starts with WEBVTT) in subtitle_cache, removes the dir. 0 = done, 1 = nothing to do/failed.
+ * @param list<int> $tracks
+ */
+function subtitle_precache_run(string $path, int $mtime, array $tracks, string $dbPath, string $lockPath, string $logFile): int {
+    $lock = @fopen($lockPath, 'c');
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return 3;
+    $tmp = sys_get_temp_dir() . '/sb_subpre_job_' . bin2hex(random_bytes(6));
+    try {
+        if (!@mkdir($tmp, 0700)) return 1;
+        $cmd = subtitle_precache_cmd($path, $tracks, $tmp, $logFile);
+        if ($cmd === '') return 1;
+        shell_exec($cmd);
+        $db = new PDO('sqlite:' . $dbPath);
+        $db->exec('PRAGMA busy_timeout=5000');
+        $ins = $db->prepare('INSERT OR REPLACE INTO subtitle_cache (path, track, mtime, vtt) VALUES (:p, :t, :m, :v)');
+        foreach ($tracks as $n) {
+            $f = $tmp . '/s' . (int)$n . '.vtt';
+            $vtt = is_file($f) ? (string)file_get_contents($f) : '';
+            if ($vtt !== '' && str_starts_with(trim($vtt), 'WEBVTT')) {
+                try { $ins->execute([':p' => $path, ':t' => (int)$n, ':m' => $mtime, ':v' => $vtt]); } catch (PDOException $e) { /* locked: asked on demand */ }
+            }
+        }
+        return 0;
+    } finally {
+        if (is_dir($tmp)) shell_exec('rm -rf -- ' . escapeshellarg($tmp));
+        flock($lock, LOCK_UN); fclose($lock);
+    }
+}
+
+/**
+ * From the probe (fresh or cached): starts, detached, the pre-cache of every text track not cached yet, unless one is already
+ * running for the file. Never waits for it. $subs = the probe's subtitle list ([{index,type},...]).
+ * @param list<array<string,mixed>> $subs
+ */
+function subtitle_precache_spawn(PDO $db, string $path, int $mtime, array $subs): void {
+    $text = [];
+    foreach ($subs as $s) if (($s['type'] ?? '') === 'text' && isset($s['index'])) $text[] = (int)$s['index'];
+    $missing = subtitle_precache_missing($db, $path, $mtime, $text);
+    $lockPath = subtitle_precache_lock_path($path);
+    if (!$missing || subtitle_precache_running($lockPath)) return;
+    $cmd = 'setsid php ' . escapeshellarg(__DIR__ . '/handlers/subtitle_precache.php') . ' ' . escapeshellarg($path) . ' ' . $mtime . ' '
+        . escapeshellarg(implode(',', $missing)) . ' ' . escapeshellarg(DB_PATH) . ' ' . escapeshellarg($lockPath) . ' ' . escapeshellarg(ffmpeg_log_path())
+        . ' >/dev/null 2>&1 &';
+    shell_exec($cmd);
+    stream_log('SUBTITLE bg-precache | tracks=' . implode(',', $missing) . ' | ' . basename($path));
+}
+
+/** subtitle.php, cache miss: waits (bounded) for a running pre-cache of this file to store the track. true = now in the cache. */
+function subtitle_precache_wait(PDO $db, string $path, int $track, int $mtime, int $maxSeconds = 25): bool {
+    $lockPath = subtitle_precache_lock_path($path);
+    $end = microtime(true) + $maxSeconds;
+    $st = $db->prepare('SELECT 1 FROM subtitle_cache WHERE path = :p AND track = :t AND mtime = :m');
+    while (subtitle_precache_running($lockPath) && microtime(true) < $end) {
+        usleep(250000);
+        $st->execute([':p' => $path, ':t' => $track, ':m' => $mtime]);
+        if ($st->fetch()) return true;
+    }
+    $st->execute([':p' => $path, ':t' => $track, ':m' => $mtime]);
+    return (bool)$st->fetch();
+}

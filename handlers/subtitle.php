@@ -15,6 +15,16 @@ if ($row = $cached->fetch()) {
     exit;
 }
 
+// A pre-cache of all the tracks is running for this file: wait for it (bounded) instead of reading the whole file again in parallel
+if (subtitle_precache_wait($db, $resolvedPath, $trackIdx, $mtime)) {
+    $cached->execute([':p' => $resolvedPath, ':t' => $trackIdx, ':m' => $mtime]);
+    if ($row = $cached->fetch()) {
+        stream_log('SUBTITLE cache-hit after pre-cache | track=' . $trackIdx . ' | ' . basename($resolvedPath));
+        echo $row['vtt'];
+        exit;
+    }
+}
+
 // Pas de cache — extraction complète (le pré-cache background du probe n'a pas encore fini)
 // Le JS affichera "Chargement sous-titres..." en attendant
 stream_log('SUBTITLE extract | track=' . $trackIdx . ' | ' . basename($resolvedPath));

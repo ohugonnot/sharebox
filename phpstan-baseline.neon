@@ -45,13 +45,13 @@ parameters:
 		-
 			message: '#^Variable \$db might not be defined\.$#'
 			identifier: variable.undefined
-			count: 4
+			count: 5
 			path: handlers/probe.php
 
 		-
 			message: '#^Variable \$resolvedPath might not be defined\.$#'
 			identifier: variable.undefined
-			count: 15
+			count: 13
 			path: handlers/probe.php
 
 		-
@@ -195,13 +195,13 @@ parameters:
 		-
 			message: '#^Variable \$db might not be defined\.$#'
 			identifier: variable.undefined
-			count: 2
+			count: 3
 			path: handlers/subtitle.php
 
 		-
 			message: '#^Variable \$resolvedPath might not be defined\.$#'
 			identifier: variable.undefined
-			count: 6
+			count: 9
 			path: handlers/subtitle.php
 
 		-

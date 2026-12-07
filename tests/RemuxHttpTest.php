@@ -54,6 +54,11 @@ class RemuxHttpTest extends TestCase
         // 20 s, keyframes every 5 s, B-frames, AC3: the nominal case
         self::sh('ffmpeg -nostdin -v error -y -f lavfi -i testsrc2=s=160x90:r=25:d=20 -f lavfi -i "anoisesrc=color=pink:seed=42:amplitude=0.3:sample_rate=48000:duration=20"'
             . ' -c:v libx264 -preset ultrafast -crf 35 -bf 3 -g 125 -keyint_min 125 -sc_threshold 0 -threads 1 -c:a ac3 -b:a 96k ' . escapeshellarg(self::$syn . '/film.mkv'));
+        // three text subtitle tracks, for the subtitle pre-cache
+        file_put_contents(self::$syn . '/a.srt', "1\n00:00:01,000 --> 00:00:02,000\nUn\n");
+        file_put_contents(self::$syn . '/b.srt', "1\n00:00:01,000 --> 00:00:02,000\nDeux\n");
+        file_put_contents(self::$syn . '/c.srt', "1\n00:00:01,000 --> 00:00:02,000\nTrois\n");
+        self::sh('ffmpeg -nostdin -v error -y -i ' . escapeshellarg(self::$syn . '/film.mkv') . ' -i ' . escapeshellarg(self::$syn . '/a.srt') . ' -i ' . escapeshellarg(self::$syn . '/b.srt') . ' -i ' . escapeshellarg(self::$syn . '/c.srt') . ' -map 0 -map 1 -map 2 -map 3 -c copy ' . escapeshellarg(self::$syn . '/subs.mkv'));
         file_put_contents(self::$syn . '/broken.mkv', 'this is not a matroska file');
         if (!is_file(self::$syn . '/film.mkv')) { self::cleanUp(); self::markTestSkipped('could not build the fixture'); }
         // A fake ffmpeg that never ends (the real ffprobe stays): the only way out is the client leaving.
@@ -234,6 +239,33 @@ class RemuxHttpTest extends TestCase
         $log = (string)@file_get_contents(self::$servers['on']['work'] . '/stream.log');
         $this->assertSame(1, preg_match_all('/PROBE ffprobe \| old\.avi/', $log), 'probed once');
         $this->assertSame(1, preg_match_all('/PROBE cache-hit \| old\.avi/', $log), 'then served from the cache');
+    }
+
+    private function waitCachedTracks(string $server, int $n, float $timeout = 20.0): int
+    {
+        $end = microtime(true) + $timeout;
+        do {
+            $c = (int)(new PDO('sqlite:' . self::$servers[$server]['work'] . '/share.db'))->query('SELECT count(*) FROM subtitle_cache')->fetchColumn();
+            if ($c >= $n) return $c;
+            usleep(200000);
+        } while (microtime(true) < $end);
+        return $c;
+    }
+
+    public function testProbePrecachesEveryTextTrackAndAServedProbeCompletesAMissingOne(): void
+    {
+        $this->json('on', 'p=subs.mkv&probe=1');
+        $this->assertSame(3, $this->waitCachedTracks('on', 3), 'all three tracks cached in the background after the first probe');
+        $db = new PDO('sqlite:' . self::$servers['on']['work'] . '/share.db');
+        $this->assertStringContainsString('Deux', (string)$db->query('SELECT vtt FROM subtitle_cache WHERE track = 1')->fetchColumn());
+        // the probe is now served from the cache: a track missing from subtitle_cache is fetched again
+        $db->exec('DELETE FROM subtitle_cache WHERE track = 2');
+        $this->json('on', 'p=subs.mkv&probe=1');
+        $this->assertSame(3, $this->waitCachedTracks('on', 3), 'cache-hit probe re-launches the missing track');
+        // and the track is served from the table
+        [$code, $body] = $this->get('on', 'p=subs.mkv&subtitle=2');
+        $this->assertSame(200, $code);
+        $this->assertStringContainsString('Trois', $body);
     }
 
     public function testNonFiniteStartIsTakenAsNoStartAndHugeOneIsBounded(): void
