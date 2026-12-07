@@ -199,7 +199,7 @@ function plog(tag, msg, data) {
         dragging: false, seekPending: false, rafPending: false,
         hasFailed: false, stallCount: 0, failRetries: 0,
         videoHeight: 0, startGen: 0,
-        keyframeAbort: null, remuxStalls: [], seekFrom: null, lastStartAt: 0, remuxWait: false, preBurnMode: '',
+        keyframeAbort: null, remuxStalls: [], seekFrom: null, lastStartAt: 0, remuxWait: false, preBurnMode: '', tmpMode: '', transientFalls: 0, waitPlayed: false, waitUserPaused: false,
         // timers
         fsHideTimer: null, videoWidthTimer: null,
         failRetryTimer: null, stallTimer: null, stallInterval: null,
@@ -228,11 +228,14 @@ function plog(tag, msg, data) {
         return m + ':' + (sec < 10 ? '0' : '') + sec;
     }
     // Clamped at 0: a remux stream starting at 0 has a negative offset (the first frame is shown video-delay late).
+    // The mode of the stream being played: a transient fallback transcodes ONE start (tmpMode) without changing the
+    // mode chosen for the file (S.confirmed / S.step: saved, handed to the next episode, tried again at the next jump).
+    function curMode() { return S.tmpMode || S.confirmed || S.step; }
     function realTime() { return Math.max(0, S.offset + (player.currentTime || 0)); }
     // A seek waiting for its debounce is where the viewer wants to be, not realTime().
     function playPos() { var p = seekCo.pending(); return p !== null ? p : realTime(); }
     // Read-only window for the recette (Playwright): what the player believes, without side effects.
-    window.__sbPlayer = { state: function() { return {mode: S.confirmed || S.step, offset: S.offset, realTime: realTime(), audioIdx: S.audioIdx, burnSub: S.burnSub, remux: REMUX_ENABLED}; } };
+    window.__sbPlayer = { state: function() { return {mode: curMode(), offset: S.offset, realTime: realTime(), audioIdx: S.audioIdx, burnSub: S.burnSub, remux: REMUX_ENABLED}; } };
     // Safari iOS : utiliser HLS au lieu de fMP4 (Safari coupe les streams fMP4 sans Range support)
     // Détection iPad Desktop Mode : platform peut être "MacIntel" ou futur "macOS" → /^Mac/
     var isIOS = (/iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream)
@@ -381,7 +384,7 @@ function plog(tag, msg, data) {
     function navigateEpisode(direction) {
         var ep = direction === 'next' ? episodeNav.next : episodeNav.prev;
         if (!ep) return;
-        plog('NAV', direction + ' → ' + ep.name + ' | mode=' + (S.confirmed||S.step) + ' audio=' + S.audioIdx + ' quality=' + S.quality);
+        plog('NAV', direction + ' → ' + ep.name + ' | mode=' + curMode() + ' audio=' + S.audioIdx + ' quality=' + S.quality);
         transferCfgTo(ep.pp);
         window.location.href = ep.url;
     }
@@ -484,7 +487,8 @@ function plog(tag, msg, data) {
     // Last step of every start: point the <video> at the stream.
     function loadSource(mode, urlStart) {
         S.hasFailed = false;
-        S.remuxWait = false;
+        var keepPaused = S.remuxWait && S.waitUserPaused; // the viewer paused while the keyframe was asked
+        S.remuxWait = false; S.waitPlayed = false; S.waitUserPaused = false;
         S.lastStartAt = Date.now(); // the stream request starts here, not when the keyframe was asked
         
         clearTimeout(S.videoWidthTimer);
@@ -494,17 +498,22 @@ function plog(tag, msg, data) {
         player.src = isVideo ? buildUrl(mode, S.audioIdx, urlStart) : base + '?' + pp + 'stream=1';
         player.load();
         player.playbackRate = S.speed;
-        player.play().catch(function(e) { if (e && e.name === 'NotAllowedError') hint.textContent = 'Appuyer sur ▶ pour lire'; });
+        if (!keepPaused) player.play().catch(function(e) { if (e && e.name === 'NotAllowedError') hint.textContent = 'Appuyer sur ▶ pour lire'; });
     }
     // The remux could not start where asked (start unknown, probe slot busy, network): transcode instead, same position.
+    // Slow line (stalls) = lasting: the transcode becomes the mode. A busy probe slot, an unknown keyframe, a network
+    // incident or a refused start are not: that start alone is transcoded, the next jump tries the remux again. Two in a
+    // row (nothing played in remux in between) are taken as lasting.
     function remuxToTranscode(pos, why) {
-        plog('STREAM', 'remux → transcode (' + why + ') at ' + pos.toFixed(1));
-        S.step = S.confirmed = 'transcode';
+        var lasting = why === 'stalls' || why === 'stall_watchdog' || S.transientFalls >= 1;
+        plog('STREAM', 'remux → transcode (' + why + (lasting ? '' : ', this start only') + ') at ' + pos.toFixed(1));
         S.remuxWait = false; S.stallCount = 0; S.remuxStalls = []; // the transcode has its own, longer stall timeouts
-        sendTelemetry('mode_cascade', {mode: 'transcode', extra: {from: 'remux', reason: why}});
+        if (lasting) S.step = S.confirmed = 'transcode'; else S.transientFalls++;
+        sendTelemetry('mode_cascade', {mode: 'transcode', extra: {from: 'remux', reason: why, lasting: lasting}});
         hint.textContent = 'Transcodage en cours...'; hint.className = 'player-hint transcoding';
+        S.tmpMode = lasting ? '' : 'transcode';
         updateModeUI();
-        startStream(pos);
+        startStream(pos, {tmp: !lasting});
     }
     // Remux start: the video is copied, so the stream begins on a keyframe. The server says which one (and the content
     // time at stream time 0) BEFORE the stream is requested; the stream is then asked for exactly that keyframe.
@@ -518,13 +527,18 @@ function plog(tag, msg, data) {
         // Provisional, only until the answer: the old stream is paused and keeps its currentTime, so the offset makes
         // realTime() read t (bar, counter, resume position, a +10 pressed meanwhile).
         S.offset = PlayerSeek.waitOffset(t, player.currentTime);
-        S.remuxWait = true;
+        S.remuxWait = true; S.waitPlayed = false; S.waitUserPaused = false;
         try { player.pause(); } catch (e) {}
         var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         S.keyframeAbort = ctrl;
         var timer = setTimeout(function() { if (ctrl) ctrl.abort(); }, 4000);
         var failed = false;
-        function fail(why) { if (failed) return; failed = true; clearTimeout(timer); if (gen === S.startGen) remuxToTranscode(t, why); }
+        function fail(why) {
+            if (failed) return; failed = true; clearTimeout(timer);
+            // A +10 pressed during the wait (its target is on the bar) is where the viewer wants to be.
+            var wanted = seekCo.pending();
+            if (gen === S.startGen) remuxToTranscode(wanted !== null ? wanted : t, why);
+        }
         fetch(base + '?' + pp + 'keyframe=' + t.toFixed(3) + '&mode=remux', ctrl ? {signal: ctrl.signal, credentials: 'same-origin'} : {credentials: 'same-origin'})
             .then(function(r) { return r.json(); })
             .then(function(d) {
@@ -545,9 +559,10 @@ function plog(tag, msg, data) {
         seekCo.cancel(); S.seekPending = false;
         clearTimeout(S.failRetryTimer);
         var gen = ++S.startGen;
+        S.tmpMode = opts.tmp ? 'transcode' : '';
         S.remuxWait = false; S.seekFrom = null; // startRemux raises the wait again; the chain of jumps ends with this start
         if (S.keyframeAbort) { try { S.keyframeAbort.abort(); } catch (e) {} S.keyframeAbort = null; }
-        var mode = S.confirmed || S.step;
+        var mode = curMode();
         if (mode === 'transcode') warnUHDTranscode();
         plog('STREAM', 'startStream mode=' + mode + ' resumeAt=' + (resumeAt || 0).toFixed(1) + ' audio=' + S.audioIdx + ' quality=' + S.quality + ' burnSub=' + S.burnSub);
         sendTelemetry('start', {mode: mode, extra: {quality: S.quality, audio: S.audioIdx, burnSub: S.burnSub, resume: Math.round(resumeAt||0)}});
@@ -654,7 +669,7 @@ function plog(tag, msg, data) {
         var pos = playPos();
         var errCode = player.error ? player.error.code : 0;
         plog('ERROR', 'onFail step=' + S.step + ' confirmed=' + S.confirmed + ' errCode=' + errCode + ' pos=' + pos.toFixed(1));
-        sendTelemetry('fail', {mode: S.confirmed || S.step, error_code: errCode, extra: {pos: Math.round(pos), step: S.step, retries: S.failRetries}});
+        sendTelemetry('fail', {mode: curMode(), error_code: errCode, extra: {pos: Math.round(pos), step: S.step, retries: S.failRetries}});
         // Erreur réseau (code 2) : retry simple sans cascader le mode
         if (errCode === 2 && S.failRetries < 3) {
             S.failRetries++;
@@ -670,25 +685,27 @@ function plog(tag, msg, data) {
         }
         // Erreur réseau épuisée : erreur définitive (pas de cascade)
         if (errCode === 2) {
-            hint.textContent = errorMessage(errCode, S.confirmed || S.step);
+            hint.textContent = errorMessage(errCode, curMode());
             hint.className = 'player-hint error';
             return;
         }
         // Un refus du verrou UHD remonte en errCode 4 : lever le doute avant d'afficher
-        if (errCode === 4 && isUHDSource && (S.confirmed || S.step) === 'transcode') {
+        if (errCode === 4 && isUHDSource && curMode() === 'transcode') {
             checkUHDBusy();
         }
         // Cascade : native/remux → transcode → erreur définitive
-        if (S.confirmed !== 'transcode' && (S.step === 'native' || S.step === 'remux')) {
+        if (S.confirmed !== 'transcode' && !S.tmpMode && (S.step === 'native' || S.step === 'remux')) {
             var fromMode = S.step;
-            S.step = S.confirmed = 'transcode';
-            plog('ERROR', 'cascade → transcode');
-            sendTelemetry('mode_cascade', {mode: 'transcode', extra: {from: fromMode, error_code: errCode}});
+            // A refused remux start (503 reaches the <video> as error 4) may be a busy server: this start only, once.
+            var thisStartOnly = fromMode === 'remux' && errCode === 4 && S.transientFalls < 1;
+            if (thisStartOnly) { S.transientFalls++; S.tmpMode = 'transcode'; } else S.step = S.confirmed = 'transcode';
+            plog('ERROR', 'cascade → transcode' + (thisStartOnly ? ' (this start only)' : ''));
+            sendTelemetry('mode_cascade', {mode: 'transcode', extra: {from: fromMode, error_code: errCode, lasting: !thisStartOnly}});
             hint.textContent = 'Transcodage en cours...'; hint.className = 'player-hint transcoding';
             updateModeUI();
-            startStream(pos);
+            startStream(pos, {tmp: thisStartOnly});
         } else {
-            hint.textContent = errorMessage(errCode, S.confirmed || S.step);
+            hint.textContent = errorMessage(errCode, curMode());
             hint.className = 'player-hint error';
         }
     }
@@ -704,7 +721,7 @@ function plog(tag, msg, data) {
     // transcode sans burnSub : 20s  (décode depuis keyframe)
     // transcode avec burnSub : 30s  (décode + overlay = très lourd sur 4K HEVC)
     function stallTimeout() {
-        var base = S.confirmed === 'remux' ? 10000 : (useHLS ? 30000 : (S.burnSub >= 0 ? 30000 : 20000));
+        var base = curMode() === 'remux' ? 10000 : (useHLS ? 30000 : (S.burnSub >= 0 ? 30000 : 20000));
         return Math.min(base * Math.pow(2, Math.min(S.stallCount, 6)), 120000); // exponentiel, cap 2min
     }
     function startStallWatchdog() {
@@ -712,15 +729,15 @@ function plog(tag, msg, data) {
         if (!isVideo || S.confirmed === 'native') return;
         var elapsed = 0;
         S.stallInterval = setInterval(function() {
-            if (!player.paused && player.readyState < 3) { var m = (S.confirmed || S.step) !== 'native' ? "File d'attente... " : 'Chargement... '; hint.textContent = m + (++elapsed) + 's'; hint.className = 'player-hint'; }
+            if (!player.paused && player.readyState < 3) { var m = curMode() !== 'native' ? "File d'attente... " : 'Chargement... '; hint.textContent = m + (++elapsed) + 's'; hint.className = 'player-hint'; }
         }, 1000);
         S.stallTimer = setTimeout(function() {
             clearStallWatchdog();
             if (player.readyState < 3 && !player.paused) {
                 S.stallCount++;
-                if ((S.confirmed || S.step) === 'remux' && S.stallCount >= 3) { remuxToTranscode(playPos(), 'stall_watchdog'); return; }
+                if (curMode() === 'remux' && S.stallCount >= 3) { remuxToTranscode(playPos(), 'stall_watchdog'); return; }
                 plog('STALL', 'watchdog retry #' + S.stallCount + ' timeout=' + stallTimeout() + 'ms readyState=' + player.readyState);
-                sendTelemetry('stall', {mode: S.confirmed || S.step, elapsed_ms: stallTimeout(), extra: {retry: S.stallCount, readyState: player.readyState}});
+                sendTelemetry('stall', {mode: curMode(), elapsed_ms: stallTimeout(), extra: {retry: S.stallCount, readyState: player.readyState}});
                 hint.textContent = 'Retry #' + S.stallCount + '...'; hint.className = 'player-hint';
                 startStream(playPos());
             }
@@ -761,17 +778,17 @@ function plog(tag, msg, data) {
     player.addEventListener('waiting', function() {
         plog('EVENT', 'waiting | stallCount=' + S.stallCount + ' ct=' + (player.currentTime||0).toFixed(1)); clearTimeout(stableTimer); stableTimer = null;
         // Remux sends the source bitrate: three underruns in 60 s (not counting the start) = the line cannot follow.
-        if ((S.confirmed || S.step) === 'remux' && !S.seekPending && Date.now() - S.lastStartAt > 3000) {
+        if (curMode() === 'remux' && !S.seekPending && Date.now() - S.lastStartAt > 3000) {
             S.remuxStalls.push(Date.now());
             if (PlayerSeek.remuxShouldFallback(S.remuxStalls, Date.now())) { S.remuxStalls = []; remuxToTranscode(playPos(), 'stalls'); return; }
         }
         startStallWatchdog();
     });
     player.addEventListener('playing', function() {
-        plog('EVENT', 'playing | mode=' + (S.confirmed || S.step) + ' offset=' + S.offset.toFixed(1) + ' ct=' + (player.currentTime || 0).toFixed(1) + ' realTime=' + realTime().toFixed(1));
+        plog('EVENT', 'playing | mode=' + curMode() + ' offset=' + S.offset.toFixed(1) + ' ct=' + (player.currentTime || 0).toFixed(1) + ' realTime=' + realTime().toFixed(1));
         if (!firstPlayingEmitted) {
             firstPlayingEmitted = true;
-            sendTelemetry('playing', {mode: S.confirmed || S.step, elapsed_ms: Date.now() - sessionStartedAt, extra: {pos: Math.round(realTime())}});
+            sendTelemetry('playing', {mode: curMode(), elapsed_ms: Date.now() - sessionStartedAt, extra: {pos: Math.round(realTime())}});
         }
         unlockSize();
         Subs.resetIdx();
@@ -780,7 +797,8 @@ function plog(tag, msg, data) {
         S.failRetries = 0;
         clearTimeout(stableTimer);
         stableTimer = setTimeout(function() { S.stallCount = 0; }, 30000);
-        var mode = S.confirmed || S.step;
+        var mode = curMode();
+        if (mode === 'remux') S.transientFalls = 0;
         if ((mode === 'native' || mode === 'remux') && isVideo && !S.confirmed) {
             S.videoWidthTimer = setTimeout(function() {
                 if (player.videoWidth === 0) onFail();
@@ -790,7 +808,8 @@ function plog(tag, msg, data) {
         }
         hint.textContent = '';
     });
-    player.addEventListener('pause', function() { clearStallWatchdog(); clearTimeout(stableTimer); stableTimer = null; });
+    player.addEventListener('pause', function() { clearStallWatchdog(); clearTimeout(stableTimer); stableTimer = null; if (S.remuxWait && S.waitPlayed) S.waitUserPaused = true; });
+    player.addEventListener('play', function() { if (S.remuxWait) S.waitPlayed = true; });
 
     // ── Module sous-titres ────────────────────────────────────────────────────
     var Subs = {
@@ -875,7 +894,7 @@ function plog(tag, msg, data) {
             if (this._div) this._div.innerHTML = '';
             this._syncTrack();
             // Burning a picture subtitle forces the transcode: remember a remux to bring it back when the burn ends.
-            if (idx >= 0 && this.types[idx] === 'image' && !wasBurning) S.preBurnMode = S.confirmed || S.step;
+            if (idx >= 0 && this.types[idx] === 'image' && !wasBurning) S.preBurnMode = curMode();
             if (wasBurning && !(idx >= 0 && this.types[idx] === 'image')) {
                 if (S.preBurnMode === 'remux' && probeData && remuxPossible(probeData)) S.step = S.confirmed = 'remux';
                 S.preBurnMode = '';
@@ -1035,7 +1054,7 @@ function plog(tag, msg, data) {
     function seekTo(t, delayMs) {
         var isNative = S.confirmed === 'native';
         t = isNative ? Math.max(0, Math.min(S.duration, t)) : PlayerSeek.clampTarget(t, S.duration, SEEK_END_MARGIN_S);
-        plog('SEEK', fmtTime(t) + ' (' + (t / S.duration * 100).toFixed(0) + '%) mode=' + (S.confirmed||S.step));
+        plog('SEEK', fmtTime(t) + ' (' + (t / S.duration * 100).toFixed(0) + '%) mode=' + curMode());
         S.seekPending = true;
         var pct = t / S.duration * 100;
         seekFill.style.width = pct + '%'; seekThumb.style.left = pct + '%'; timeCurrent.textContent = fmtTime(t);
@@ -1048,7 +1067,7 @@ function plog(tag, msg, data) {
         } else {
             hint.textContent = 'Chargement \u00E0 ' + fmtTime(t) + '...'; hint.className = 'player-hint';
             clearStallWatchdog();
-            seekCo.request(t, (S.confirmed || S.step) === 'native' ? 300 : delayMs);
+            seekCo.request(t, curMode() === 'native' ? 300 : delayMs);
         }
     }
     function commitSeek(t) {
@@ -1141,7 +1160,7 @@ function plog(tag, msg, data) {
     }
     function updateModeUI() {
         if (!modeBtn) return;
-        var m = S.confirmed || S.step;
+        var m = curMode();
         var label = m === 'native' ? 'NATIF' : m === 'remux' ? 'REMUX' : 'x264\u00A0' + S.quality + 'p' + (S.burnSub >= 0 ? '\u00A0\u2605' : '');
         var cls   = m === 'remux' ? 'm-remux' : m === 'transcode' ? 'm-transcode' : 'm-native';
         modeBtn.textContent = label;
@@ -1215,7 +1234,7 @@ function plog(tag, msg, data) {
                 var sel3 = document.createElement('select'); sel3.className = 'track-select'; sel3.title = 'Qualit\u00E9'; sel3.setAttribute('aria-label', 'Qualit\u00E9 vid\u00E9o'); sel3.dataset.track = 'quality';
                 qs.forEach(function(q) { var o = document.createElement('option'); o.value = q; o.textContent = q + 'p'; if (q === S.quality) o.selected = true; sel3.appendChild(o); });
                 sel3.addEventListener('change', function() {
-                    S.quality = parseInt(sel3.value, 10) || 720; S.confirmed = 'transcode';
+                    S.quality = parseInt(sel3.value, 10) || 720; S.confirmed = 'transcode'; S.preBurnMode = ''; S.tmpMode = '';
                     plog('TRACK', 'quality changed → ' + S.quality + 'p');
                     hint.textContent = 'Transcodage ' + S.quality + 'p...'; hint.className = 'player-hint transcoding';
                     saveCfg(); startStream(playPos());
@@ -1238,7 +1257,7 @@ function plog(tag, msg, data) {
                             hint.textContent = ''; saveCfg(); startStream(playPos()); return;
                         }
                     }
-                    S.confirmed = 'transcode';
+                    S.confirmed = 'transcode'; S.preBurnMode = '';
                     hint.textContent = 'Changement de filtre...'; hint.className = 'player-hint transcoding';
                     saveCfg(); startStream(playPos());
                 });
@@ -1694,7 +1713,7 @@ function plog(tag, msg, data) {
         modeBtn.title = 'Cliquer pour changer le mode de lecture';
         updateModeUI();
         modeBtn.addEventListener('click', function() {
-            var pos = playPos(), m = S.confirmed || S.step;
+            var pos = playPos(), m = curMode();
             S.preBurnMode = ''; // an explicit choice of the viewer
             // Cycle : native → [remux si MKV+activé] → x264-480p → x264-720p → x264-1080p → native
             var allQ = [480, 576, 720, 1080].filter(function(q) { return q <= (S.videoHeight || 1080); });
@@ -1966,7 +1985,7 @@ function plog(tag, msg, data) {
                 if (isVideo && !isUHDSource && (d.videoHeight || 0) >= uhdMinHeight) {
                     isUHDSource = true;
                     plog('PROBE', 'source UHD confirmee par la sonde (h=' + d.videoHeight + ')');
-                    if ((S.confirmed || S.step) === 'transcode') warnUHDTranscode();
+                    if (curMode() === 'transcode') warnUHDTranscode();
                 }
                 if (savedCfg) restoreCfg();
                 applyProbe(d);
