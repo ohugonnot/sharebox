@@ -1556,7 +1556,8 @@ function buildRemuxCmd(string $path, int $audioTrack, bool $hasAudio, ?float $ss
     // From the beginning of a file whose picture is delayed by more than 0.1 s (4 frames of a repaired file at 24 i/s: 0.167): the
     // picture's first dts is negative, make_zero would move picture and sound alike and leave a hole of (delay - 21 ms) at the head
     // of the sound, which browsers close by playing the sound early (measured 150 ms). Delaying the input by the delay keeps every
-    // timestamp >= 0; the sound is padded with silence by aresample's first_pts=0. Healthy files (<= 0.083 s) keep their command as is.
+    // timestamp >= 0; the sound is padded with silence by aresample's first_pts=0. Files delayed by 0.1 s or less keep their command as is;
+    // healthy files above it (a 4-frame delay at 24 i/s, a few MP4s, some Grey's) get the offset too, and lose the hole at the head of the sound.
     if ($seek === '' && $startInfo !== null && (float)($startInfo['delay'] ?? 0) > 0.1 && (float)($startInfo['offsetPrev'] ?? 0) < 0) {
         $seek = ' -itsoffset ' . escapeshellarg(sprintf('%.3f', -(float)$startInfo['offsetPrev']));
     }
@@ -1609,7 +1610,7 @@ function probe_entry_is_stale(array $d, string $remuxMode): bool {
  * file starts with a hole at the head of the sound unless the input is delayed) and the dts shift. Read from the probe cache when
  * it is current, else one start lookup at 0 (the caller holds no slot: this takes one). Verdict: ok (info), none (no usable
  * keyframe or not H.264: the command stays what it was), refused (repair not guaranteed: unknown, the player transcodes),
- * failed (ffprobe did not answer or no slot: the command stays what it was, a healthy file must not pay for a busy disk).
+ * failed (ffprobe did not answer or no slot: the caller answers unknown too, the file may hide its reordering and the plain command would serve it badly).
  * @return array{info:?array<string,mixed>, verdict:string}
  */
 function remux_zero_start(PDO $db, string $path): array {

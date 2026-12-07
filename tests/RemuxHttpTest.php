@@ -502,6 +502,18 @@ class RemuxHttpTest extends TestCase
         $this->assertSame(2, $again['remuxRev']);
     }
 
+    public function testStreamFromTheBeginningWhenTheLookupFailsIsAnUnknownStartNotTheOldCommand(): void
+    {
+        // No cache entry and ffprobe does not answer: the file may be an undeclared reordering, which the old command would
+        // serve 458 ms late with a hole in the sound. Unknown = 503, the player transcodes.
+        touch(self::$work . '/flaky.flag');
+        try {
+            [$code, $body] = $this->get('flaky', 'p=nobr_24.mkv&stream=remux&audio=0', 0, 15);
+        } finally { unlink(self::$work . '/flaky.flag'); }
+        $this->assertSame(503, $code);
+        $this->assertSame('remux_start_unknown', json_decode($body, true)['error'] ?? null);
+    }
+
     // ── client leaves ──
 
     public function testFfmpegDiesWhenTheClientLeavesAfterASeek(): void

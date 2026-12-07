@@ -43,7 +43,9 @@ if ($startSec > 0) {
     // needs the dts shift and a delayed input) and refuses it when the repair cannot be guaranteed (the player transcodes).
     $zero = remux_zero_start($db, $resolvedPath);
     if ($zero['verdict'] === 'refused') $unknown('reorder | ');
-    if ($zero['verdict'] === 'failed') stream_log('REMUX start lookup failed, streaming as is | ' . basename($resolvedPath));
+    // No answer (ffprobe silent, no slot): the file may hide its reordering, which the plain command would serve 458 ms late with a
+    // hole in the sound (measured): unknown, the player transcodes this start.
+    if ($zero['verdict'] === 'failed') $unknown('lookup failed | ');
     $remuxInfo = $zero['info'];
 }
 stream_log('REMUX start | audio=' . $audioTrack . ' hasAudio=' . ($hasAudio ? 'yes' : 'no') . ' start=' . $startSec
