@@ -35,7 +35,7 @@ class RemuxReorderFfmpegTest extends TestCase
         self::$work = sys_get_temp_dir() . '/sb_remuxreorder_' . bin2hex(random_bytes(5));
         mkdir(self::$work, 0755, true);
         $fixtures = escapeshellarg(realpath(__DIR__ . '/../tools/remux-recette/fixtures.py'));
-        $names = array_merge(self::REPAIRED, ['nobr_mp4', 'nobr_vfr'], self::HEALTHY);
+        $names = array_merge(self::REPAIRED, ['nobr_mp4', 'nobr_vfr', 'nobr_fast'], self::HEALTHY);
         self::sh('python3 ' . $fixtures . ' ' . escapeshellarg(self::$work) . ' ' . implode(' ', $names) . ' --dur 16');
         foreach ($names as $n) {
             foreach (['mkv', 'mp4'] as $ext) if (is_file(self::$work . "/$n.$ext")) self::$fx[$n] = self::$work . "/$n.$ext";
@@ -59,10 +59,11 @@ class RemuxReorderFfmpegTest extends TestCase
 
     /**
      * The oracle: sorted pts of the frames, intervals against the nominal period. $tail intervals at the end are left out
-     * (a `-t` cut is made in dts order: the last frames of the display order are missing) and the first one too.
+     * (a `-t` cut is made in dts order: the last frames of the display order are missing) and the first $lead too (an open GOP
+     * starts with the leading B-frames of the previous GOP, which a copy shows with their own pts).
      * @return array{frames:int, glued:int, holes:int, normal:int, dtsOverPts:int}
      */
-    private static function oracle(string $file, float $fps, int $tail = 8): array
+    private static function oracle(string $file, float $fps, int $tail = 8, int $lead = 1): array
     {
         $j = self::ffprobeJson('-select_streams v:0 -show_entries packet=pts_time,dts_time', $file);
         $pts = [];
@@ -75,7 +76,7 @@ class RemuxReorderFfmpegTest extends TestCase
         sort($pts);
         $d = [];
         for ($i = 1; $i < count($pts); $i++) $d[] = $pts[$i] - $pts[$i - 1];
-        $d = array_slice($d, 1, max(0, count($d) - 1 - $tail));
+        $d = array_slice($d, $lead, max(0, count($d) - $lead - $tail));
         $fr = 1 / $fps;
         return [
             'frames' => count($pts),
@@ -172,7 +173,7 @@ class RemuxReorderFfmpegTest extends TestCase
         $info = $this->remuxAt($f, $t, $out);
         $this->assertNotNull($info, 'start info');
         $this->assertSame('fix', $info['reorder']);
-        $o = self::oracle($out, self::fpsOf($f));
+        $o = self::oracle($out, self::fpsOf($f), 8, $name === 'nobr_open' ? 5 : 1);
         $this->assertSame(0, $o['glued'], 'no glued frame: ' . json_encode($o));
         $this->assertSame(0, $o['holes'], 'no hole: ' . json_encode($o));
         $this->assertSame(0, $o['dtsOverPts'], 'dts never above pts');
@@ -196,7 +197,8 @@ class RemuxReorderFfmpegTest extends TestCase
         // the sound has no hole at the head (browsers close it by playing the sound early)
         $ap = self::ffprobeJson('-select_streams a:0 -read_intervals %+#3 -show_entries packet=pts_time', $out)['packets'] ?? [];
         $this->assertGreaterThanOrEqual(3, count($ap));
-        $this->assertLessThan(0.05, (float)$ap[1]['pts_time'] - (float)$ap[0]['pts_time'], 'sound contiguous from the start');
+        // up to 0.1 s of delay (60 i/s: 0.067) the command is the legacy one: the head gap of the healthy files (<= 62 ms), measured harmless
+        $this->assertLessThan($info['delay'] > 0.1 ? 0.05 : 0.09, (float)$ap[1]['pts_time'] - (float)$ap[0]['pts_time'], 'sound contiguous from the start');
         @unlink($out);
     }
 
@@ -212,10 +214,19 @@ class RemuxReorderFfmpegTest extends TestCase
         $this->assertSame(0, $o['holes']);
     }
 
-    public function testVariableCadenceIsRefusedNotRepaired(): void
+    public function testCadenceTighterThanAnnouncedIsRefusedNotRepaired(): void
     {
-        $this->assertNull(remux_start_info(self::$fx['nobr_vfr'], 7.3), 'one frame in seven missing under a 25/25 header: unknown, the player transcodes');
-        $this->assertNull(remux_start_info(self::$fx['nobr_vfr'], 0.0));
+        $this->assertNull(remux_start_info(self::$fx['nobr_fast'], 7.3), 'frames 30 % closer than the 25/25 header: unknown, the player transcodes');
+        $this->assertNull(remux_start_info(self::$fx['nobr_fast'], 0.0));
+        $this->assertSame('cadence', remux_start_lookup(self::$fx['nobr_fast'], 7.3)['refused']);
+    }
+
+    public function testMissingFramesAreRepairedWithoutGluing(): void
+    {
+        // one frame in seven missing under a 25/25 header: gaps are real, nothing is glued (a looser cadence breaks nothing)
+        $out = self::$work . '/vfr.mp4';
+        $this->assertNotNull($this->remuxAt(self::$fx['nobr_vfr'], 7.3, $out));
+        $this->assertSame(0, self::oracle($out, 25.0)['glued']);
     }
 
     // ── healthy files: the stream does not move by one byte ──

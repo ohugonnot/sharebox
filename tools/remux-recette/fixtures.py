@@ -47,7 +47,7 @@ def audio_src(dur, seed, rate=48000):
 
 # name -> options
 V = dict(fps='25', gop=10, bf=3, open=False, kf=None, vfr=False, container='mkv', audio=['ac3'],
-         ts=None, adelay=None, subs=True, vcodec='libx264', nobr=False)
+         ts=None, adelay=None, subs=True, vcodec='libx264', nobr=False, squeeze=False)
 VARIANTS = {
     'g10_b':       {},
     'g2_b':        dict(gop=2),
@@ -80,7 +80,7 @@ NOBR = dict(nobr=True, kf='expr:lt(t,1)', subs=False, audio=['ac3'])
 for _n, _o in {'nobr_24': dict(fps='24'), 'nobr_23976': dict(fps='24000/1001'), 'nobr_25': dict(fps='25'),
                'nobr_2997': dict(fps='30000/1001'), 'nobr_30': dict(fps='30'), 'nobr_60': dict(fps='60'),
                'nobr_bf8': dict(fps='24', bf=8), 'nobr_open': dict(fps='24', open=True),
-               'nobr_mp4': dict(fps='24', container='mp4'), 'nobr_vfr': dict(fps='25', vfr=True)}.items():
+               'nobr_mp4': dict(fps='24', container='mp4'),  'nobr_vfr': dict(fps='25', vfr=True), 'nobr_fast': dict(fps='25', squeeze=True)}.items():
     VARIANTS[_n] = dict(NOBR, **_o)
 
 def build(out, name, dur=120):
@@ -142,6 +142,14 @@ def build(out, name, dur=120):
     if o['nobr']:
         data, _pad = sps_nobr.strip(open(path, 'rb').read())
         open(path, 'wb').write(data)
+    if o['squeeze']:
+        # frames 30 % tighter than the announced cadence from 5 s on: no repair can be guaranteed there (the file is refused)
+        sq = path + '.sq.mkv'
+        t = lambda k: "'if(lt(%s,5000),%s,5000+(%s-5000)*0.7)'" % (k, k, k)
+        r2 = subprocess.run(NICE + [FFMPEG, '-nostdin', '-v', 'error', '-y', '-i', path, '-map', '0', '-c', 'copy',
+                                    '-bsf:v', 'setts=pts=%s:dts=%s' % (t('PTS'), t('DTS')), sq], capture_output=True, text=True)
+        if r2.returncode != 0: sys.stderr.write('FAIL squeeze %s: %s\n' % (name, r2.stderr[-400:])); return None
+        os.replace(sq, path)
     return path
 
 if __name__ == '__main__':

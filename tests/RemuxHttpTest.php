@@ -83,8 +83,8 @@ class RemuxHttpTest extends TestCase
         self::startServer('failff', 'on', self::$work . '/failbin:');
         self::startServer('offthenon', 'on', '', 'off');
         self::startServer('waitshort', 'on', '', 'on');   // same work dir as 'on' (same lock files), waits 2 s for a pre-cache   // same database as 'off', mode switched on afterwards
-        // SPS without declared reordering, nothing but keyframes in the first second (see RemuxReorderFfmpegTest), and a variable cadence one
-        self::sh('python3 ' . escapeshellarg(realpath(__DIR__ . '/../tools/remux-recette/fixtures.py')) . ' ' . escapeshellarg(self::$syn) . ' nobr_24 nobr_vfr --dur 20');
+        // SPS without declared reordering, nothing but keyframes in the first second (see RemuxReorderFfmpegTest), and one whose frames are tighter than its header says
+        self::sh('python3 ' . escapeshellarg(realpath(__DIR__ . '/../tools/remux-recette/fixtures.py')) . ' ' . escapeshellarg(self::$syn) . ' nobr_24 nobr_fast --dur 20');
         // H.264 in AVI: ffprobe answers, without any usable keyframe time (pts N/A)
         self::sh('ffmpeg -nostdin -v error -y -i ' . escapeshellarg(self::$syn . '/film.mkv') . ' -c:v libx264 -preset ultrafast -bf 0 -an ' . escapeshellarg(self::$syn . '/old.avi'));
     }
@@ -445,8 +445,8 @@ class RemuxHttpTest extends TestCase
         $k = $this->json('on', 'p=nobr_24.mkv&keyframe=7.3&mode=remux');
         $this->assertTrue($k['ok']);
         $this->assertSame('fix', $k['reorder']);
-        $this->assertSame(0.167, $k['delay'], 'four frames at 24 i/s, not the 15 of the level');
-        $this->assertSame(458, $k['dtsShift']);
+        $this->assertSame(0.167, $k['delay'], 'four frames at 24 i/s, not the 9 of the level');
+        $this->assertSame(208, $k['dtsShift']);
         [$code, $body] = $this->get('on', 'p=nobr_24.mkv&stream=remux&audio=0&start=' . $k['prev'], 0, 40);
         $this->assertSame(200, $code);
         $o = $this->oracleOf($body, 'reorder_k');
@@ -471,15 +471,15 @@ class RemuxHttpTest extends TestCase
 
     public function testAnUnguaranteedRepairIsAnUnknownStartNotAGuess(): void
     {
-        $this->assertFalse($this->json('on', 'p=nobr_vfr.mkv&keyframe=7.3&mode=remux')['ok']);
+        $this->assertFalse($this->json('on', 'p=nobr_fast.mkv&keyframe=7.3&mode=remux')['ok']);
         foreach (['&start=7.3', ''] as $q) {
-            [$code, $body] = $this->get('on', 'p=nobr_vfr.mkv&stream=remux&audio=0' . $q, 0, 15);
+            [$code, $body] = $this->get('on', 'p=nobr_fast.mkv&stream=remux&audio=0' . $q, 0, 15);
             $this->assertSame(503, $code, "start '$q'");
             $this->assertSame('remux_start_unknown', json_decode($body, true)['error'] ?? null);
         }
         $log = (string)@file_get_contents(self::$servers['on']['work'] . '/stream.log');
-        $this->assertMatchesRegularExpression('/REMUX reorder refused \| reason=\S+ \| nobr_vfr\.mkv/', $log);
-        $p = $this->json('on', 'p=nobr_vfr.mkv&probe=1');
+        $this->assertMatchesRegularExpression('/REMUX reorder refused \| reason=\S+ \| nobr_fast\.mkv/', $log);
+        $p = $this->json('on', 'p=nobr_fast.mkv&probe=1');
         $this->assertNull($p['videoDelay'], 'the player does not remux this file');
         $this->assertSame('refused', $p['startLookup']);
     }
@@ -490,7 +490,7 @@ class RemuxHttpTest extends TestCase
         $this->assertSame(0.167, $p['videoDelay']);
         $this->assertSame(2, $p['remuxRev']);
         $this->assertSame('fix', $p['reorder']);
-        $this->assertSame(458, $p['dtsShift']);
+        $this->assertSame(208, $p['dtsShift']);
         // an entry written before this change (no remuxRev, delay 0): it would keep the file 167 ms out of sync
         $db = new PDO('sqlite:' . self::$servers['on']['work'] . '/share.db');
         $old = $p;
