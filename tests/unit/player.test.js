@@ -279,6 +279,15 @@ test('remuxEligible: unknown delay, bitrate over the ceiling or missing, burnt-i
   assert.equal(PlayerSeek.remuxEligible(null, opts), false);
 });
 
+test('remuxEligible: a video starting well after the sound would come out late (re-based on its own dts): transcode', () => {
+  const d = (vs, as) => Object.assign({}, H264, { videoStart: vs, audio: [{ index: 0, start: as }] });
+  assert.equal(PlayerSeek.remuxEligible(d(0.2, -0.005), opts), false, 'video 205 ms after the sound: measured 125 ms of desync');
+  assert.equal(PlayerSeek.remuxEligible(d(0.007, -0.007), opts), true, 'House: 14 ms is fine');
+  assert.equal(PlayerSeek.remuxEligible(d(0, 0.295), opts), true, 'sound later than the picture is kept as is');
+  assert.equal(PlayerSeek.remuxEligible(d(0, 0), Object.assign({}, opts, { audioIdx: 3 })), true, 'unknown track: no verdict from this rule');
+  assert.equal(PlayerSeek.remuxEligible(Object.assign({}, H264, { audio: [{ index: 0, start: null }], videoStart: null }), opts), true);
+});
+
 test('remuxShouldFallback: three stalls within 60 s', () => {
   const f = PlayerSeek.remuxShouldFallback;
   assert.equal(f([], 100000), false);

@@ -64,6 +64,10 @@ var PlayerSeek = (function() {
         if (/10|4:2:2|4:4:4|422|444/.test(d.profile || '')) return false;
         if (typeof d.videoDelay !== 'number') return false;
         if (['smpte2084', 'arib-std-b67', 'smpte428'].indexOf(d.colorTransfer || '') !== -1) return false;
+        // Stream copy re-bases the video track on its own first dts: a video that starts later than the sound
+        // (dts of its first frame = start - delay) would come out late by the difference. Measured: 125 ms.
+        var a = (d.audio || [])[o.audioIdx || 0];
+        if (a && typeof a.start === 'number' && typeof d.videoStart === 'number' && (d.videoStart - d.videoDelay) - a.start > 0.04) return false;
         if (o.maxKbps > 0 && (typeof d.bitrate !== 'number' || d.bitrate <= 0 || d.bitrate > o.maxKbps)) return false;
         if (o.burnSub >= 0) return false;
         if (o.filter && o.filter !== 'none') return false;
@@ -465,7 +469,7 @@ function plog(tag, msg, data) {
 
     // Remux is possible here: switched on (server mode + sb_remux) and the probe says the file can be copied.
     function remuxPossible(d) {
-        return REMUX_ENABLED && PlayerSeek.remuxEligible(d, {maxKbps: REMUX_MAX_KBPS, burnSub: S.burnSub, filter: S.filter});
+        return REMUX_ENABLED && PlayerSeek.remuxEligible(d, {maxKbps: REMUX_MAX_KBPS, burnSub: S.burnSub, filter: S.filter, audioIdx: S.audioIdx});
     }
     // Last step of every start: point the <video> at the stream.
     function loadSource(mode, urlStart) {
@@ -492,7 +496,8 @@ function plog(tag, msg, data) {
     // time at stream time 0) BEFORE the stream is requested; the stream is then asked for exactly that keyframe.
     function startRemux(t, forwardFrom, gen) {
         if (t <= 0) {
-            S.offset = -(probeData && typeof probeData.videoDelay === 'number' ? probeData.videoDelay : 0);
+            // Content time at stream time 0: first keyframe minus the video delay (probe), -delay when the keyframe is at 0.
+            S.offset = probeData && typeof probeData.videoOffset0 === 'number' ? probeData.videoOffset0 : -(probeData && typeof probeData.videoDelay === 'number' ? probeData.videoDelay : 0);
             loadSource('remux', 0);
             return;
         }

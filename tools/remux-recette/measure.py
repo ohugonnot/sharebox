@@ -155,7 +155,8 @@ def audio_sync(src, out, C, a_idx=0, dur=15.0, win=2.0, rate=8000, t0=0.0, src_s
     pad = 0.6
     s_from = C + t0 - pad
     s_off = max(0.0, s_from)
-    s = decode_audio(src, ss=s_off, t=dur + 2 * pad + (0 if s_from >= 0 else s_from), stream='a:%d' % a_idx, rate=rate)
+    # resync: a source audio track that starts late (+300 ms) is padded with silence like the output's, so index 0 is time 0
+    s = decode_audio(src, ss=s_off, t=dur + 2 * pad + (0 if s_from >= 0 else s_from), stream='a:%d' % a_idx, rate=rate, resync=True)
     # first non-silent sample of out
     nz = np.where(np.abs(o) > 0.002)[0]
     first_sound = float(nz[0] / rate) + t0 if len(nz) else None

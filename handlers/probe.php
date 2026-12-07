@@ -15,7 +15,7 @@ if ($row = $cached->fetch()) {
     // Invalider les entrées cache sans isMP4/isMKV ni les champs du remux (pixFmt, videoDelay...) : ajoutés après coup
     // colorTransfer est optionnel (sera vide '' pour les anciens caches, pas grave)
     $decoded = json_decode($row['result'], true);
-    if (isset($decoded['isMP4']) && isset($decoded['isMKV']) && isset($decoded['pixFmt']) && array_key_exists('videoDelay', $decoded)) {
+    if (isset($decoded['isMP4']) && isset($decoded['isMKV']) && isset($decoded['pixFmt']) && array_key_exists('videoDelay', $decoded) && array_key_exists('videoStart', $decoded)) {
         stream_log('PROBE cache-hit | ' . basename($resolvedPath) . ' | codec=' . ($decoded['videoCodec'] ?? '?') . ' h=' . ($decoded['videoHeight'] ?? '?') . ' audio=' . count($decoded['audio'] ?? []) . ' subs=' . count($decoded['subtitles'] ?? []));
         echo $row['result'];
         exit;
@@ -30,7 +30,7 @@ if (!$probeFp) {
     exit;
 }
 
-$cmd = 'timeout ' . PROBE_TIMEOUT . ' ffprobe -v error -show_entries format=duration,format_name,start_time,bit_rate -show_entries stream=index,codec_type,codec_name,profile,pix_fmt,width,height,color_transfer,color_primaries,color_space:stream_tags=language,title -of json '
+$cmd = 'timeout ' . PROBE_TIMEOUT . ' ffprobe -v error -show_entries format=duration,format_name,start_time,bit_rate -show_entries stream=index,codec_type,codec_name,profile,pix_fmt,start_time,width,height,color_transfer,color_primaries,color_space:stream_tags=language,title -of json '
     . escapeshellarg($resolvedPath) . ' 2>/dev/null';
 try {
 $output = shell_exec($cmd);
@@ -56,6 +56,7 @@ $videoCodec = '';
 $colorTransfer = '';
 $pixFmt = '';
 $videoProfile = '';
+$videoStart = null;
 foreach (($data['streams'] ?? []) as $s) {
     $lang  = $s['tags']['language'] ?? '';
     $title = strip_tags($s['tags']['title'] ?? '');
@@ -66,10 +67,11 @@ foreach (($data['streams'] ?? []) as $s) {
         $colorTransfer = $s['color_transfer'] ?? '';
         $pixFmt = $s['pix_fmt'] ?? '';
         $videoProfile = $s['profile'] ?? '';
+        $videoStart = is_numeric($s['start_time'] ?? null) ? (float)$s['start_time'] : null;
     } elseif ($s['codec_type'] === 'audio') {
         $label = $lang ? strtoupper($lang) : 'Piste ' . ($audioIdx + 1);
         if ($title) $label .= ' — ' . $title;
-        $audio[] = ['index' => $audioIdx, 'stream' => $s['index'], 'codec' => $s['codec_name'], 'lang' => $lang, 'label' => $label];
+        $audio[] = ['index' => $audioIdx, 'stream' => $s['index'], 'codec' => $s['codec_name'], 'lang' => $lang, 'label' => $label, 'start' => is_numeric($s['start_time'] ?? null) ? (float)$s['start_time'] : null];
         $audioIdx++;
     } elseif ($s['codec_type'] === 'subtitle') {
         $imageCodecs = ['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'dvb_teletext', 'xsub', 'eia_608', 'eia_708'];
@@ -84,11 +86,12 @@ foreach (($data['streams'] ?? []) as $s) {
 // Time between the first frame's pts and its dts: the player's S.offset at stream start is -videoDelay (remux).
 // Only worth a second ffprobe for what the remux can carry (H.264); null = unknown (the player then does not remux).
 $videoDelay = null;
+$videoOffset0 = null;
 if ($videoCodec === 'h264') {
     $startInfo = remux_start_info($resolvedPath, 0.0);
-    if ($startInfo !== null) $videoDelay = $startInfo['delay'];
+    if ($startInfo !== null) { $videoDelay = $startInfo['delay']; $videoOffset0 = $startInfo['offsetPrev']; }
 }
-$result = json_encode(['audio' => $audio, 'subtitles' => $subs, 'duration' => $duration, 'videoHeight' => $videoHeight, 'videoCodec' => $videoCodec, 'colorTransfer' => $colorTransfer, 'isMP4' => $isMP4, 'isMKV' => $isMKV, 'pixFmt' => $pixFmt, 'profile' => $videoProfile, 'startTime' => $startTime, 'bitrate' => $bitrateKbps, 'videoDelay' => $videoDelay]);
+$result = json_encode(['audio' => $audio, 'subtitles' => $subs, 'duration' => $duration, 'videoHeight' => $videoHeight, 'videoCodec' => $videoCodec, 'colorTransfer' => $colorTransfer, 'isMP4' => $isMP4, 'isMKV' => $isMKV, 'pixFmt' => $pixFmt, 'profile' => $videoProfile, 'startTime' => $startTime, 'bitrate' => $bitrateKbps, 'videoDelay' => $videoDelay, 'videoOffset0' => $videoOffset0, 'videoStart' => $videoStart]);
 stream_log('PROBE ffprobe | ' . basename($resolvedPath) . ' | codec=' . $videoCodec . ' h=' . $videoHeight . ' dur=' . round($duration) . 's fmt=' . $formatName . ' audio=' . count($audio) . ' subs=' . count($subs));
 
 // Stocker en cache (best-effort : on ignore si la DB est encore verrouillée)
