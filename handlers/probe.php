@@ -19,9 +19,12 @@ if ($row = $cached->fetch()) {
     $startMissing = ($decoded['videoCodec'] ?? '') === 'h264' && ($decoded['videoDelay'] ?? null) === null && ($decoded['startLookup'] ?? '') !== 'none' && remux_mode() !== 'off';
     if (!$startMissing && isset($decoded['isMP4']) && isset($decoded['isMKV']) && isset($decoded['pixFmt']) && array_key_exists('videoDelay', $decoded) && array_key_exists('videoStart', $decoded)) {
         stream_log('PROBE cache-hit | ' . basename($resolvedPath) . ' | codec=' . ($decoded['videoCodec'] ?? '?') . ' h=' . ($decoded['videoHeight'] ?? '?') . ' audio=' . count($decoded['audio'] ?? []) . ' subs=' . count($decoded['subtitles'] ?? []));
+        // A probe cached before the codec check may call 'text' a track ffmpeg cannot convert: classify it again
+        $subsNow = subtitle_probe_reclassify($decoded['subtitles'] ?? []);
+        if ($subsNow !== ($decoded['subtitles'] ?? [])) { $decoded['subtitles'] = $subsNow; $row['result'] = json_encode($decoded); }
         echo $row['result'];
         // The cached probe may predate the pre-cache (or it was cleaned): fetch the missing text tracks in the background
-        if (($_GET['noprecache'] ?? '') !== '1') subtitle_precache_spawn($db, $resolvedPath, (int)$mtime, $decoded['subtitles'] ?? []);
+        if (($_GET['noprecache'] ?? '') !== '1') subtitle_precache_spawn($db, $resolvedPath, (int)$mtime, $subsNow);
         exit;
     }
 }
@@ -84,6 +87,7 @@ foreach (($data['streams'] ?? []) as $s) {
         $label = $lang ? strtoupper($lang) : 'Sous-titre ' . ($subIdx + 1);
         if ($title) $label .= ' — ' . $title;
         if ($subType === 'image') $label .= ' ★'; // indique burn-in requis
+        if ($subType === 'unknown') $label .= ' (non pris en charge)';
         $subs[] = ['index' => $subIdx, 'stream' => $s['index'], 'codec' => $s['codec_name'] ?? null, 'lang' => $lang, 'label' => $label, 'type' => $subType];
         $subIdx++;
     }

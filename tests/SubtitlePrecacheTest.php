@@ -284,4 +284,87 @@ case "$*" in *0:s:1*) exit 1;; esac
             . ' echo subtitle_precache_running(subtitle_precache_lock_path("/x.mkv")) ? "RUNNING" : "IDLE";');
         $this->assertSame('RUNNING', trim((string)shell_exec(escapeshellarg(PHP_BINARY) . ' -d display_errors=0 ' . escapeshellarg($script) . ' 2>&1')));
     }
+
+    // ── T-review 2: huge files, per-track retry only after a quick failure, stale probe classification ──
+
+    public function testPrecacheTimeoutGrowsWithTheFileSizeWithinBounds(): void
+    {
+        $this->assertSame(120, subtitle_precache_timeout(0));
+        $this->assertSame(120, subtitle_precache_timeout(2 * 1024 ** 3));
+        $this->assertSame(60 + 10 * 1024 / 40, subtitle_precache_timeout(10 * 1024 ** 3), '60 s + size at 40 MB/s');
+        $this->assertSame(60 + (int)(79 * 1024 / 40), subtitle_precache_timeout(79 * 1024 ** 3));
+        $this->assertSame(2400, subtitle_precache_timeout(500 * 1024 ** 3));
+    }
+
+    public function testCommandUsesThePrecacheTimeoutOfTheFileNotTheOnDemandOne(): void
+    {
+        $this->assertStringStartsWith('timeout 777 ', subtitle_precache_cmd('/f.mkv', [0], '/t', '/l', 777));
+        $f = $this->work . '/big.mkv';
+        $fp = fopen($f, 'w'); ftruncate($fp, 40 * 1024 ** 3); fclose($fp);   // sparse
+        $this->assertStringStartsWith('timeout ' . subtitle_precache_timeout(40 * 1024 ** 3) . ' ', subtitle_precache_cmd($f, [0], '/t', '/l'));
+    }
+
+    public function testOnDemandExtractionIsRefusedAboveWhatTheTimeoutCanRead(): void
+    {
+        $this->assertSame(SUBTITLE_EXTRACT_TIMEOUT * 80 * 1024 * 1024, SUBTITLE_ONDEMAND_MAX_BYTES);
+        $this->assertTrue(subtitle_ondemand_allowed(SUBTITLE_ONDEMAND_MAX_BYTES));
+        $this->assertFalse(subtitle_ondemand_allowed(SUBTITLE_ONDEMAND_MAX_BYTES + 1));
+    }
+
+    public function testGroupFailingAfterALongReadIsNotRetriedTrackByTrack(): void
+    {
+        $this->withFakeFfmpeg('echo x >> ' . escapeshellarg($this->work . '/calls') . "
+sleep 1
+exit 1", function () {
+            $this->db();
+            $r = subtitle_precache_run('/x.mkv', 5, [0, 1, 2], $this->work . '/t.db', $this->work . '/lock', '/dev/null', 0);
+            $this->assertSame(4, $r);
+            $this->assertCount(1, file($this->work . '/calls'), 'the group ran long before failing: a retry per track would read the huge file again 3 times');
+        });
+    }
+
+    public function testGroupFailingQuicklyIsRetriedTrackByTrack(): void
+    {
+        $this->withFakeFfmpeg('echo x >> ' . escapeshellarg($this->work . '/calls') . "
+exit 1", function () {
+            $this->db();
+            subtitle_precache_run('/x.mkv', 5, [0, 1, 2], $this->work . '/t.db', $this->work . '/lock', '/dev/null');
+            $this->assertCount(4, file($this->work . '/calls'), 'group + one per track');
+        });
+    }
+
+    public function testAFailedPassLeavesAMarkerAndASuccessRemovesIt(): void
+    {
+        $f = $this->fixture();
+        if ($f === null) $this->markTestSkipped('ffmpeg/libx264 needed');
+        $this->db();
+        $lock = $this->work . '/lock';
+        $this->withFakeFfmpeg('exit 124', function () use ($lock) {
+            subtitle_precache_run('/x.mkv', 5, [0], $this->work . '/t.db', $lock, '/dev/null');
+        });
+        $this->assertTrue(subtitle_precache_failed($lock), 'recent failure remembered');
+        subtitle_precache_run($f, filemtime($f), [0], $this->work . '/t.db', $lock, '/dev/null');
+        $this->assertFalse(subtitle_precache_failed($lock));
+    }
+
+    public function testStaleProbeSubtitlesAreReclassified(): void
+    {
+        $subs = [
+            ['index' => 0, 'type' => 'text', 'codec' => null, 'label' => 'FRE — WebVTT'],
+            ['index' => 1, 'type' => 'text', 'codec' => 'subrip', 'label' => 'FR'],
+            ['index' => 2, 'type' => 'image', 'codec' => 'hdmv_pgs_subtitle', 'label' => 'FR ★'],
+            ['index' => 3, 'type' => 'unknown', 'codec' => null, 'label' => 'EN (non pris en charge)'],
+        ];
+        $out = subtitle_probe_reclassify($subs);
+        $this->assertSame(['unknown', 'text', 'image', 'unknown'], array_column($out, 'type'));
+        $this->assertSame('FRE — WebVTT (non pris en charge)', $out[0]['label']);
+        $this->assertSame('FR', $out[1]['label']);
+        $this->assertSame('FR ★', $out[2]['label']);
+        $this->assertSame('EN (non pris en charge)', $out[3]['label'], 'not labelled twice');
+    }
+
+    public function testServerWaitIsShortThePlayerDoesTheLongWaiting(): void
+    {
+        $this->assertLessThanOrEqual(5, SUBTITLE_PRECACHE_WAIT);
+    }
 }

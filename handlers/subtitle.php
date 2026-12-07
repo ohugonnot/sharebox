@@ -24,11 +24,31 @@ if (subtitle_precache_wait($db, $resolvedPath, $trackIdx, $mtime)) {
         exit;
     }
 }
-if (subtitle_precache_running(subtitle_precache_lock_path($resolvedPath))) {
+$lockPath = subtitle_precache_lock_path($resolvedPath);
+if (!subtitle_ondemand_allowed((int)@filesize($resolvedPath)) && !subtitle_precache_running($lockPath)) {
+    // Too big for the on-demand timeout (it would cut the track and serve half of it): only the pre-cache, which has a timeout
+    // sized for the file, extracts. Not respawned right after it failed (the player gets a clear error instead of an endless wait).
+    if (subtitle_precache_failed($lockPath)) {
+        stream_log('SUBTITLE failed (huge file, pre-cache failed) | track=' . $trackIdx . ' | ' . basename($resolvedPath));
+        http_response_code(500);
+        exit;
+    }
+    $want = [$trackIdx];
+    $pc = $db->prepare("SELECT result FROM probe_cache WHERE path = :p AND mtime = :m");
+    $pc->execute([':p' => $resolvedPath, ':m' => $mtime]);
+    if ($pr = $pc->fetch()) {
+        $want = subtitle_precache_missing($db, $resolvedPath, (int)$mtime, subtitle_precache_text_tracks(subtitle_probe_reclassify((json_decode($pr['result'], true) ?: [])['subtitles'] ?? [])));
+        if (!in_array($trackIdx, $want, true)) $want[] = $trackIdx;
+    }
+    @touch($lockPath);
+    shell_exec(subtitle_precache_spawn_cmd($resolvedPath, (int)$mtime, $want, DB_PATH, $lockPath, ffmpeg_log_path()));
+    stream_log('SUBTITLE bg-precache | tracks=' . implode(',', $want) . ' | huge file | ' . basename($resolvedPath));
+}
+if (subtitle_precache_running($lockPath)) {
     // Still reading the file for all the tracks: a second full read would only slow both down. The player asks again.
     stream_log('SUBTITLE busy (pre-cache running) | track=' . $trackIdx . ' | ' . basename($resolvedPath));
     http_response_code(503);
-    header('Retry-After: 4');
+    header('Retry-After: ' . (subtitle_ondemand_allowed((int)@filesize($resolvedPath)) ? 4 : 15));
     exit;
 }
 
@@ -41,6 +61,12 @@ $cmd = 'timeout ' . SUBTITLE_EXTRACT_TIMEOUT . ' ffmpeg -i ' . escapeshellarg($r
     . ' -map 0:s:' . $trackIdx . ' -f webvtt pipe:1 -loglevel error 2>>' . escapeshellarg($logFile);
 passthru($cmd, $rc);
 $vtt = ob_get_clean();
+if ($rc !== 0) {
+    // ffmpeg cut by the timeout or crashed: the output is truncated. Never hand half a subtitle to the player as if it was whole.
+    stream_log('SUBTITLE extract failed | rc=' . $rc . ' | track=' . $trackIdx . ' | ' . basename($resolvedPath));
+    http_response_code(500);
+    exit;
+}
 echo $vtt;
 // Ne cacher que du WebVTT valide ET complet : un ffmpeg coupé par le timeout (rc 124) ou planté laisse un fichier tronqué
 if ($rc === 0 && $vtt && str_starts_with(trim($vtt), 'WEBVTT')) {

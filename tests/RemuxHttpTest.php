@@ -291,6 +291,8 @@ class RemuxHttpTest extends TestCase
     public function testTruncatedOnDemandSubtitleIsNotCached(): void
     {
         [$code, $body] = $this->get('failff', 'p=subs.mkv&subtitle=0');
+        $this->assertSame(500, $code, 'a failed extraction is an error, not a (truncated) subtitle');
+        $this->assertStringNotContainsString('cut here', $body);
         $this->assertSame(0, (int)(new PDO('sqlite:' . self::$servers['failff']['work'] . '/share.db'))->query('SELECT count(*) FROM subtitle_cache')->fetchColumn(), 'ffmpeg failed (timeout 124): nothing cached');
         $this->get('failff', 'p=subs.mkv&subtitle=0');
         $this->assertSame(2, preg_match_all('/SUBTITLE extract \| track=0/', (string)@file_get_contents(self::$servers['failff']['work'] . '/stream.log')), 'asked again, not served from a cache');
@@ -310,6 +312,38 @@ class RemuxHttpTest extends TestCase
             $log = (string)@file_get_contents(self::$servers['waitshort']['work'] . '/stream.log');
             $this->assertStringNotContainsString('SUBTITLE extract', $log, 'no second full read while the pre-cache runs');
         } finally { flock($fp, LOCK_UN); fclose($fp); }
+    }
+
+    public function testHugeFileSubtitleIsNeverExtractedOnDemand(): void
+    {
+        $big = self::$syn . '/huge.mkv';
+        $fp = fopen($big, 'w'); ftruncate($fp, 12 * 1024 ** 3); fclose($fp);   // sparse, 12 GB
+        $work = self::$servers['waitshort']['work'];
+        [$code, , $h] = $this->get('waitshort', 'p=huge.mkv&subtitle=0', 0, 30);
+        $this->assertSame(503, $code, 'the pre-cache is asked for, the player waits');
+        $this->assertArrayHasKey('retry-after', $h);
+        $log = (string)@file_get_contents($work . '/stream.log');
+        $this->assertStringNotContainsString('SUBTITLE extract', $log, 'no 120 s ffmpeg that would cut the track');
+        $this->assertStringContainsString('SUBTITLE bg-precache', $log, 'pre-cache started from the subtitle request');
+        // the worker fails on this empty file: the failure is remembered, the answer becomes a clear error (no endless respawn)
+        $code = 0;
+        for ($i = 0; $i < 40 && $code !== 500; $i++) { usleep(250000); [$code] = $this->get('waitshort', 'p=huge.mkv&subtitle=0', 0, 30); }
+        $this->assertSame(500, $code);
+        @unlink($big);
+    }
+
+    public function testStaleProbeCacheIsReclassifiedOnAHit(): void
+    {
+        $f = realpath(self::$syn . '/film.mkv');
+        $db = new PDO('sqlite:' . self::$servers['on']['work'] . '/share.db');
+        $this->json('on', 'p=film.mkv&probe=1');   // real entry (cache written)
+        $row = $db->prepare('SELECT result FROM probe_cache WHERE path = ?'); $row->execute([$f]);
+        $d = json_decode((string)$row->fetchColumn(), true);
+        $d['subtitles'] = [['index' => 0, 'stream' => 9, 'codec' => null, 'lang' => 'fre', 'label' => 'FRE — WebVTT', 'type' => 'text']];
+        $db->prepare('UPDATE probe_cache SET result = ? WHERE path = ?')->execute([json_encode($d), $f]);
+        $out = $this->json('on', 'p=film.mkv&probe=1&noprecache=1');
+        $this->assertSame('unknown', $out['subtitles'][0]['type']);
+        $this->assertStringContainsString('non pris en charge', $out['subtitles'][0]['label']);
     }
 
     public function testNonFiniteStartIsTakenAsNoStartAndHugeOneIsBounded(): void

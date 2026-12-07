@@ -1710,7 +1710,41 @@ function serve_file(string $path, string $contentType, string $disposition): voi
 // ── Pre-cache of the text subtitle tracks (one background ffmpeg pass for all of them) ──
 
 const SUBTITLE_PRECACHE_MAX = 2;   // pre-cache passes running at once (each reads a whole file)
-defined('SUBTITLE_PRECACHE_WAIT') || define('SUBTITLE_PRECACHE_WAIT', 25); // subtitle.php waits this long (s) for a running pre-cache
+defined('SUBTITLE_PRECACHE_WAIT') || define('SUBTITLE_PRECACHE_WAIT', 3); // subtitle.php waits this long (s) for a running pre-cache, then answers 503 (the player asks again)
+const SUBTITLE_ONDEMAND_MAX_BYTES = SUBTITLE_EXTRACT_TIMEOUT * 80 * 1024 * 1024; // what the on-demand timeout can read at ~80 MB/s: above, only the pre-cache extracts
+const SUBTITLE_PRECACHE_RETRY_WITHIN = 30; // a group pass that fails after longer than this (s) is not retried track by track
+const SUBTITLE_PRECACHE_FAILED_TTL = 600;  // a failed pre-cache is remembered this long (s): no respawn from subtitle.php meanwhile
+
+/** Timeout (s) of a pre-cache pass: 60 s + the whole file at 40 MB/s, within 120..2400. */
+function subtitle_precache_timeout(int $bytes): int {
+    return max(120, min(2400, 60 + intdiv(max(0, $bytes), 40 * 1024 * 1024)));
+}
+
+function subtitle_ondemand_allowed(int $bytes): bool { return $bytes <= SUBTITLE_ONDEMAND_MAX_BYTES; }
+
+/** Failure marker of the pre-cache of one file (next to its lock file). */
+function subtitle_precache_failed(string $lockPath): bool {
+    clearstatcache(true, $lockPath . '.failed');
+    $m = @filemtime($lockPath . '.failed');
+    return $m !== false && time() - $m < SUBTITLE_PRECACHE_FAILED_TTL;
+}
+
+/**
+ * A probe (fresh or cached before the codec check) as the player must see it: a non-picture track whose codec ffmpeg cannot
+ * turn into WebVTT is 'unknown' and labelled so.
+ * @param list<array<string,mixed>> $subs
+ * @return list<array<string,mixed>>
+ */
+function subtitle_probe_reclassify(array $subs): array {
+    foreach ($subs as &$s) {
+        if (($s['type'] ?? '') === 'image') continue;
+        $s['type'] = subtitle_text_codec(isset($s['codec']) ? (string)$s['codec'] : null) ? 'text' : 'unknown';
+        if ($s['type'] === 'unknown' && !str_contains((string)($s['label'] ?? ''), 'non pris en charge')) $s['label'] = ($s['label'] ?? '') . ' (non pris en charge)';
+    }
+    unset($s);
+    return $subs;
+}
+
 
 /** Codecs ffmpeg turns into WebVTT. A track of any other codec (picture, unknown) is neither extracted nor pre-cached. */
 function subtitle_text_codec(?string $codec): bool {
@@ -1763,10 +1797,11 @@ function subtitle_precache_running(string $lockPath): bool {
  * priority 7): the idle class starves under any concurrent reader and the pass is cut by the timeout, half done.
  * @param list<int> $tracks
  */
-function subtitle_precache_cmd(string $path, array $tracks, string $tmpDir, string $logFile): string {
+function subtitle_precache_cmd(string $path, array $tracks, string $tmpDir, string $logFile, ?int $timeout = null): string {
     $tracks = array_values(array_unique(array_filter(array_map('intval', $tracks), fn($n) => $n >= 0 && $n <= SUBTITLE_TRACK_MAX)));
     if (!$tracks) return '';
-    $cmd = 'timeout ' . SUBTITLE_EXTRACT_TIMEOUT . ' ionice -c 2 -n 7 nice -n 10 ffmpeg -nostdin -y -loglevel error -i ' . escapeshellarg($path);
+    $timeout ??= subtitle_precache_timeout((int)@filesize($path));
+    $cmd = 'timeout ' . $timeout . ' ionice -c 2 -n 7 nice -n 10 ffmpeg -nostdin -y -loglevel error -i ' . escapeshellarg($path);
     foreach ($tracks as $n) $cmd .= ' -map 0:s:' . $n . ' -f webvtt ' . escapeshellarg(rtrim($tmpDir, '/') . '/s' . $n . '.vtt');
     return $cmd . ' 2>>' . escapeshellarg($logFile);
 }
@@ -1797,7 +1832,14 @@ function subtitle_precache_missing(PDO $db, string $path, int $mtime, array $tex
  * timeout the tracks are retried one by one, so one bad track does not cost the good ones. Only whole, valid WebVTT is stored.
  * @param list<int> $tracks
  */
-function subtitle_precache_run(string $path, int $mtime, array $tracks, string $dbPath, string $lockPath, string $logFile): int {
+function subtitle_precache_run(string $path, int $mtime, array $tracks, string $dbPath, string $lockPath, string $logFile, ?int $retryWithin = null): int {
+    $r = subtitle_precache_run_inner($path, $mtime, $tracks, $dbPath, $lockPath, $logFile, $retryWithin ?? SUBTITLE_PRECACHE_RETRY_WITHIN);
+    if ($r === 4) @touch($lockPath . '.failed'); elseif ($r === 0) @unlink($lockPath . '.failed');
+    return $r;
+}
+
+/** @param list<int> $tracks */
+function subtitle_precache_run_inner(string $path, int $mtime, array $tracks, string $dbPath, string $lockPath, string $logFile, int $retryWithin): int {
     $lock = @fopen($lockPath, 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return 3;
     $slot = null;
@@ -1821,9 +1863,11 @@ function subtitle_precache_run(string $path, int $mtime, array $tracks, string $
         };
         $cmd = subtitle_precache_cmd($path, $tracks, $tmp, $logFile);
         if ($cmd === '') return 1;
+        $t0 = microtime(true);
         exec($cmd, $o, $rc);
         if ($rc === 0) { foreach ($tracks as $n) $store((int)$n); return 0; }
         if (in_array($rc, [124, 137, 143], true)) return 4; // timeout / killed: the files are cut, and a second pass would be too
+        if (microtime(true) - $t0 > $retryWithin) return 4; // failed late on a big file: one read per track would cost as much again
         // A track ffmpeg cannot decode failed the group: one pass per track, each stored only if its own rc is 0
         $failed = 0;
         foreach (array_unique(array_map('intval', $tracks)) as $n) {
