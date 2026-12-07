@@ -249,3 +249,66 @@ test('R3-D: the old stream playing again during the wait does not reset the fall
   await jumpTo(p, 0.2);
   assert.equal(p.keyframeReqs().length, kf, 'two falls in a row: sticky for the page');
 });
+
+// ---- T4
+const AUDIO2 = Object.assign({}, PROBE_H264, { audio: [{ index: 0, codec: 'aac', start: -0.005, label: 'FR' }, { index: 1, codec: 'dts', start: -0.005, label: 'EN' }] });
+async function stickyOnTrack1() {   // native-capable track 0 (aac in mkv), track 1 needs the remux; two refused starts on track 1
+  const p = createPlayer({ canPlay: true }); await p.answerProbe(AUDIO2); await p.tick(10);
+  await p.playing(120); await p.tick(5000);
+  const audioSel = p.select('audio');
+  p.video.currentTime = 30; audioSel.value = '1'; audioSel.dispatch('change'); await p.tick(10);
+  await answerKeyframe(p, { ok: false, reason: 'busy' }); await p.playing(120);
+  await jumpTo(p, 0.5); await answerKeyframe(p, { ok: false, reason: 'busy' }); await p.playing(120);
+  return { p, audioSel };
+}
+
+test('S1: page-sticky remux fallback does not transcode a track that plays natively', async () => {
+  const { p, audioSel } = await stickyOnTrack1();
+  audioSel.value = '0'; audioSel.dispatch('change'); await p.tick(10);
+  assert.doesNotMatch(lastSrc(p), /stream=transcode|stream=remux/, 'native URL');
+  assert.equal(p.state().mode, 'native');
+});
+
+test('S1b: after that, a seek uses currentTime on the native stream (offset 0), no restart', async () => {
+  const { p, audioSel } = await stickyOnTrack1();
+  audioSel.value = '0'; audioSel.dispatch('change'); await p.tick(10); await p.playing(120);
+  const n = p.streamSrcs().length;
+  await jumpTo(p, 0.8);
+  assert.equal(p.state().offset, 0);
+  assert.equal(p.streamSrcs().length, n, 'no new stream: the browser seeks');
+  assert.ok(Math.abs(p.video.currentTime - 96) < 1, 'currentTime = 96, got ' + p.video.currentTime);
+});
+
+test('S2: two refused starts (error 4) in a row: sticky for the page, never saved, no keyframe request at the next jump', async () => {
+  const p = await started();
+  await p.playing(120);
+  await jumpTo(p, 0.3); await answerKeyframe(p, PICK(34, 46));
+  p.video.error = { code: 4 }; p.video.dispatch('error'); await p.tick(10); p.video.error = null;
+  await p.playing(120);
+  await jumpTo(p, 0.5); await answerKeyframe(p, PICK(58, 70));
+  p.video.error = { code: 4 }; p.video.dispatch('error'); await p.tick(10); p.video.error = null;
+  await p.playing(120); await p.tick(16000);
+  assert.notEqual(cfgMode(p), 'transcode');
+  const kf = p.keyframeReqs().length; await jumpTo(p, 0.7);
+  assert.equal(p.keyframeReqs().length, kf, 'sticky for the page');
+});
+
+test('M9: sticky for the page, native track, then the mode button to the remux: the keyframe is asked (explicit choice lifts the stickiness)', async () => {
+  const { p, audioSel } = await stickyOnTrack1();
+  audioSel.value = '0'; audioSel.dispatch('change'); await p.tick(10); await p.playing(120);
+  assert.equal(p.state().mode, 'native');
+  const kf = p.keyframeReqs().length;
+  const btn = p.created.find((e) => e.title === 'Cliquer pour changer le mode de lecture');
+  btn.dispatch('click'); await p.tick(10);                                  // native -> remux
+  assert.equal(p.keyframeReqs().length, kf + 1, 'the remux asks its keyframe');
+});
+
+test('bonus: the old stream playing again during the keyframe wait does not confirm the remux', async () => {
+  const p = createPlayer(); await p.answerProbe(PROBE_H264); await p.tick(10);
+  await p.playing(120);                       // first remux playing, 3 s confirmation timer armed
+  await p.tick(1000);
+  await jumpTo(p, 0.5);                       // wait for the keyframe, old stream paused
+  await p.key('k'); await p.playing(120);     // old stream resumed: 'playing' again
+  await p.tick(3500);                         // the confirmation timers fire while the wait lasts
+  assert.equal(p.state().confirmed, '', 'not confirmed by the old stream');
+});

@@ -235,7 +235,7 @@ function plog(tag, msg, data) {
     // A seek waiting for its debounce is where the viewer wants to be, not realTime().
     function playPos() { var p = seekCo.pending(); return p !== null ? p : realTime(); }
     // Read-only window for the recette (Playwright): what the player believes, without side effects.
-    window.__sbPlayer = { state: function() { return {mode: curMode(), offset: S.offset, realTime: realTime(), audioIdx: S.audioIdx, burnSub: S.burnSub, remux: REMUX_ENABLED}; } };
+    window.__sbPlayer = { state: function() { return {mode: curMode(), confirmed: S.confirmed, offset: S.offset, realTime: realTime(), audioIdx: S.audioIdx, burnSub: S.burnSub, remux: REMUX_ENABLED}; } };
     // Safari iOS : utiliser HLS au lieu de fMP4 (Safari coupe les streams fMP4 sans Range support)
     // Détection iPad Desktop Mode : platform peut être "MacIntel" ou futur "macOS" → /^Mac/
     var isIOS = (/iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream)
@@ -562,7 +562,7 @@ function plog(tag, msg, data) {
         seekCo.cancel(); S.seekPending = false;
         clearTimeout(S.failRetryTimer);
         var gen = ++S.startGen;
-        S.tmpMode = (opts.tmp || S.pageSticky) ? 'transcode' : '';
+        S.tmpMode = (opts.tmp || (S.pageSticky && (S.confirmed || S.step) === 'remux')) ? 'transcode' : ''; // sticky only replaces a remux
         S.remuxWait = false; S.seekFrom = null; // startRemux raises the wait again; the chain of jumps ends with this start
         if (S.keyframeAbort) { try { S.keyframeAbort.abort(); } catch (e) {} S.keyframeAbort = null; }
         var mode = curMode();
@@ -804,6 +804,7 @@ function plog(tag, msg, data) {
         if (mode === 'remux' && !S.remuxWait) S.transientFalls = 0; // a remux played (not the old stream resumed during a keyframe wait)
         if ((mode === 'native' || mode === 'remux') && isVideo && !S.confirmed) {
             S.videoWidthTimer = setTimeout(function() {
+                if (S.remuxWait) return; // the old stream, resumed while a keyframe is asked: not the one to confirm
                 if (player.videoWidth === 0) onFail();
                 else { S.confirmed = mode; hint.textContent = ''; updateModeUI(); }
             }, mode === 'native' ? 4000 : 3000);
