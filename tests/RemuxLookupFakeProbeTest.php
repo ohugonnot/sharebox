@@ -93,4 +93,22 @@ class RemuxLookupFakeProbeTest extends TestCase
         file_put_contents($this->dir . '/ffprobe', "#!/bin/sh\nexit 1\n");
         $this->assertTrue(remux_start_lookup('/dev/null', 0.0)['failed']);
     }
+
+    /** The second ffprobe (start_time of seconds: aim again) answers nothing: that is a failure, not "no keyframe". */
+    public function testSecondFfprobeWithNoAnswerIsAFailure(): void
+    {
+        file_put_contents($this->dir . '/first.json', json_encode($this->answer([[5.0, 'K__'], [12.0, '___']], 5.0)));
+        file_put_contents($this->dir . '/ffprobe', "#!/bin/sh\nif [ -e " . escapeshellarg($this->dir . '/called') . " ]; then exit 1; fi\ntouch " . escapeshellarg($this->dir . '/called') . "\ncat " . escapeshellarg($this->dir . '/first.json') . "\n");
+        chmod($this->dir . '/ffprobe', 0755);
+        $r = remux_start_lookup('/dev/null', 7.0);
+        $this->assertNull($r['info']);
+        $this->assertTrue($r['failed'], 'not a permanent "no keyframe": it must not be cached as such');
+    }
+
+    public function testEmptyJsonObjectIsNotAnAnswer(): void
+    {
+        file_put_contents($this->dir . '/ffprobe', "#!/bin/sh\necho '{}'\n");
+        chmod($this->dir . '/ffprobe', 0755);
+        $this->assertTrue(remux_start_lookup('/dev/null', 0.0)['failed']);
+    }
 }

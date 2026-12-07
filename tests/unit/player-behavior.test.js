@@ -145,16 +145,6 @@ test('a 503 on the stream itself (remux_start_unknown reaches the player as a me
   assert.equal(p.keyframeReqs().length, 2, 'the remux is tried again at the next jump');
 });
 
-test('two transient fallbacks in a row become a confirmed transcode (no endless retry of a remux that cannot work)', async () => {
-  const p = await started();
-  await p.playing(120);
-  for (let i = 0; i < 2; i++) { await jumpTo(p, 0.3 + i * 0.1); await answerKeyframe(p, { ok: false, reason: 'busy' }); await p.playing(120); }
-  await jumpTo(p, 0.7);
-  assert.match(lastSrc(p), /stream=transcode/, 'no more keyframe request');
-  await p.tick(16000);
-  assert.equal(JSON.parse(p.store['player_cfg_/dl/tp=film.mkv&']).mode, 'transcode');
-});
-
 test('a pause pressed while the keyframe is asked (after the viewer resumed the old stream) is not undone when the new stream loads', async () => {
   const p = await started();
   await p.playing(120);
@@ -167,4 +157,95 @@ test('a pause pressed while the keyframe is asked (after the viewer resumed the 
   await answerKeyframe(p, PICK(60, 70));
   assert.match(lastSrc(p), /stream=remux/);
   assert.equal(p.video.playCalls, before, 'loadSource must not call play(): the viewer paused');
+});
+
+const CFG_KEY = 'player_cfg_/dl/tp=film.mkv&';
+const cfgMode = (p) => JSON.parse(p.store[CFG_KEY]).mode;
+
+test('P2 rule: fall, remux played, fall again -> never sticky; fall, fall -> transcode for the PAGE (never saved), reload asks the remux', async () => {
+  const p = await started();
+  await p.playing(120);
+  await jumpTo(p, 0.3); await answerKeyframe(p, { ok: false, reason: 'busy' }); await p.playing(120);
+  await jumpTo(p, 0.4); await answerKeyframe(p, PICK(48, 58)); await p.playing(120);          // the remux played in between
+  assert.match(lastSrc(p), /stream=remux/);
+  await jumpTo(p, 0.6); await answerKeyframe(p, { ok: false, reason: 'busy' }); await p.playing(120);   // a first fall again
+  const kf = p.keyframeReqs().length;
+  await jumpTo(p, 0.7);
+  assert.equal(p.keyframeReqs().length, kf + 1, 'not sticky: the remux is asked again');
+  await answerKeyframe(p, { ok: false, reason: 'busy' }); await p.playing(120);                // second fall in a row
+  const kf2 = p.keyframeReqs().length;
+  await jumpTo(p, 0.5);
+  assert.equal(p.keyframeReqs().length, kf2, 'sticky for the page: no more keyframe request');
+  assert.match(lastSrc(p), /stream=transcode/);
+  await p.playing(120);
+  await p.tick(16000);
+  assert.notEqual(cfgMode(p), 'transcode', 'the page-long fallback is never saved');
+  const q = createPlayer({ storage: p.store });
+  await q.answerProbe(PROBE_H264); await q.tick(10);
+  assert.equal(q.state().mode, 'remux', 'reload: the remux again');
+});
+
+test('P1: a decode error on the passing transcode is not turned into a lasting mode by the cascade', async () => {
+  const p = await started();
+  await p.playing(120);
+  await jumpTo(p, 0.5); await answerKeyframe(p, PICK(60, 70));
+  p.video.error = { code: 4 }; p.video.dispatch('error'); await p.tick(10);   // 503: this start only
+  const n = p.streamSrcs().length;
+  p.video.error = { code: 3 }; p.video.dispatch('error'); await p.tick(10);   // the transcode itself fails
+  assert.equal(p.streamSrcs().length, n, 'no second cascade restart');
+  assert.notEqual(p.state().mode, 'native');
+});
+
+test('R3-B: an image subtitle burnt during a passing transcode: leaving it brings the remux back, nothing saved as transcode', async () => {
+  const probe = Object.assign({}, PROBE_H264, { subtitles: [{ index: 0, type: 'image', label: 'FR', lang: 'fr' }, { index: 1, type: 'text', label: 'EN', lang: 'en' }], videoHeight: 1080 });
+  const p = createPlayer(); await p.answerProbe(probe); await p.tick(10);
+  await p.playing(120);
+  await jumpTo(p, 0.5); await answerKeyframe(p, { ok: false, reason: 'busy' }); await p.playing(120);
+  const sub = p.select('subtitle');
+  sub.value = '0'; sub.dispatch('change'); await p.tick(10);
+  sub.value = '1'; sub.dispatch('change'); await p.tick(10);
+  assert.equal(p.state().mode, 'remux');
+  await answerKeyframe(p, PICK(60, 70)); await p.playing(120);
+  await p.tick(16000);
+  assert.notEqual(cfgMode(p), 'transcode', 'the burn saved transcode while it lasted; leaving it must save the file\'s mode again');
+});
+
+test('R3-A: the mode button during a passing transcode makes the transcode the viewer\'s choice (no silent return to the remux)', async () => {
+  const p = await started(); // 720 p source: the button cycles transcode qualities
+  await p.playing(120);
+  await jumpTo(p, 0.5); await answerKeyframe(p, { ok: false, reason: 'busy' }); await p.playing(120);
+  const modeBtn = p.created.find((e) => e.title === 'Cliquer pour changer le mode de lecture');
+  const kf = p.keyframeReqs().length;
+  modeBtn.dispatch('click'); await p.tick(10);
+  assert.match(lastSrc(p), /stream=transcode/);
+  assert.equal(p.keyframeReqs().length, kf, 'no remux request behind the x264 label');
+  assert.equal(p.state().mode, 'transcode');
+});
+
+test('R3-C: a pause pressed during the wait is respected when the keyframe lookup fails too', async () => {
+  for (const how of ['busy', 'timeout']) {
+    const p = await started();
+    await p.playing(120);
+    await jumpTo(p, 0.5);
+    await p.key('k'); await p.key('k');
+    assert.equal(p.video.paused, true);
+    const before = p.video.playCalls;
+    if (how === 'busy') await answerKeyframe(p, { ok: false, reason: 'busy' }); else await p.tick(4100);
+    assert.match(lastSrc(p), /stream=transcode/, how);
+    assert.equal(p.video.playCalls, before, how + ': no play() after the viewer paused');
+  }
+});
+
+test('R3-D: the old stream playing again during the wait does not reset the fall counter', async () => {
+  const p = await started();
+  await p.playing(120);
+  await jumpTo(p, 0.3); await answerKeyframe(p, { ok: false, reason: 'busy' }); await p.playing(120);   // fall 1
+  await jumpTo(p, 0.5);                       // remux wait, old stream paused
+  await p.key('k');                           // viewer resumes the old (transcoded) stream
+  await p.playing(120);
+  await answerKeyframe(p, { ok: false, reason: 'busy' });   // fall 2 in a row
+  await p.playing(120);
+  const kf = p.keyframeReqs().length;
+  await jumpTo(p, 0.2);
+  assert.equal(p.keyframeReqs().length, kf, 'two falls in a row: sticky for the page');
 });

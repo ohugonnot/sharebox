@@ -199,7 +199,7 @@ function plog(tag, msg, data) {
         dragging: false, seekPending: false, rafPending: false,
         hasFailed: false, stallCount: 0, failRetries: 0,
         videoHeight: 0, startGen: 0,
-        keyframeAbort: null, remuxStalls: [], seekFrom: null, lastStartAt: 0, remuxWait: false, preBurnMode: '', tmpMode: '', transientFalls: 0, waitPlayed: false, waitUserPaused: false,
+        keyframeAbort: null, remuxStalls: [], seekFrom: null, lastStartAt: 0, remuxWait: false, preBurnMode: '', tmpMode: '', pageSticky: false, transientFalls: 0, waitPlayed: false, waitUserPaused: false,
         // timers
         fsHideTimer: null, videoWidthTimer: null,
         failRetryTimer: null, stallTimer: null, stallInterval: null,
@@ -485,9 +485,9 @@ function plog(tag, msg, data) {
         return REMUX_ENABLED && PlayerSeek.remuxEligible(d, {maxKbps: REMUX_MAX_KBPS, burnSub: S.burnSub, filter: S.filter, audioIdx: S.audioIdx, hls: useHLS});
     }
     // Last step of every start: point the <video> at the stream.
-    function loadSource(mode, urlStart) {
+    function loadSource(mode, urlStart, forcePaused) {
         S.hasFailed = false;
-        var keepPaused = S.remuxWait && S.waitUserPaused; // the viewer paused while the keyframe was asked
+        var keepPaused = forcePaused || (S.remuxWait && S.waitUserPaused); // the viewer paused while the keyframe was asked
         S.remuxWait = false; S.waitPlayed = false; S.waitUserPaused = false;
         S.lastStartAt = Date.now(); // the stream request starts here, not when the keyframe was asked
         
@@ -501,19 +501,22 @@ function plog(tag, msg, data) {
         if (!keepPaused) player.play().catch(function(e) { if (e && e.name === 'NotAllowedError') hint.textContent = 'Appuyer sur ▶ pour lire'; });
     }
     // The remux could not start where asked (start unknown, probe slot busy, network): transcode instead, same position.
-    // Slow line (stalls) = lasting: the transcode becomes the mode. A busy probe slot, an unknown keyframe, a network
-    // incident or a refused start are not: that start alone is transcoded, the next jump tries the remux again. Two in a
-    // row (nothing played in remux in between) are taken as lasting.
+    // Slow line (stalls) or a stream that cannot be decoded = lasting: the transcode becomes the mode of the file.
+    // A busy probe slot, an unknown keyframe, a network incident or a refused start are not: that start alone is
+    // transcoded and the next jump tries the remux again. A second one in a row (no remux played in between) sticks
+    // for this page only (tmpMode stays until the reload): nothing is saved, nothing is handed to the next episode.
+    function transientFall() { if (S.transientFalls >= 1) S.pageSticky = true; else S.transientFalls++; }
     function remuxToTranscode(pos, why) {
-        var lasting = why === 'stalls' || why === 'stall_watchdog' || S.transientFalls >= 1;
-        plog('STREAM', 'remux → transcode (' + why + (lasting ? '' : ', this start only') + ') at ' + pos.toFixed(1));
+        var lasting = why === 'stalls' || why === 'stall_watchdog';
+        var keepPaused = S.remuxWait && S.waitUserPaused; // the viewer paused while the keyframe was asked
+        plog('STREAM', 'remux → transcode (' + why + (lasting ? '' : ', not kept') + ') at ' + pos.toFixed(1));
         S.remuxWait = false; S.stallCount = 0; S.remuxStalls = []; // the transcode has its own, longer stall timeouts
-        if (lasting) S.step = S.confirmed = 'transcode'; else S.transientFalls++;
+        if (lasting) S.step = S.confirmed = 'transcode'; else transientFall();
         sendTelemetry('mode_cascade', {mode: 'transcode', extra: {from: 'remux', reason: why, lasting: lasting}});
         hint.textContent = 'Transcodage en cours...'; hint.className = 'player-hint transcoding';
         S.tmpMode = lasting ? '' : 'transcode';
         updateModeUI();
-        startStream(pos, {tmp: !lasting});
+        startStream(pos, {tmp: !lasting, keepPaused: keepPaused});
     }
     // Remux start: the video is copied, so the stream begins on a keyframe. The server says which one (and the content
     // time at stream time 0) BEFORE the stream is requested; the stream is then asked for exactly that keyframe.
@@ -559,7 +562,7 @@ function plog(tag, msg, data) {
         seekCo.cancel(); S.seekPending = false;
         clearTimeout(S.failRetryTimer);
         var gen = ++S.startGen;
-        S.tmpMode = opts.tmp ? 'transcode' : '';
+        S.tmpMode = (opts.tmp || S.pageSticky) ? 'transcode' : '';
         S.remuxWait = false; S.seekFrom = null; // startRemux raises the wait again; the chain of jumps ends with this start
         if (S.keyframeAbort) { try { S.keyframeAbort.abort(); } catch (e) {} S.keyframeAbort = null; }
         var mode = curMode();
@@ -596,7 +599,7 @@ function plog(tag, msg, data) {
         if (mode === 'remux' && isVideo) { startRemux(resumeAt || 0, opts.forwardFrom, gen); return; }
         // Transcode / HLS: the server decodes up to the exact frame, the stream begins at resumeAt.
         S.offset = resumeAt || 0;
-        loadSource(mode, S.offset);
+        loadSource(mode, S.offset, opts.keepPaused);
     }
 
     // Choisit le mode optimal à partir du probe (avant de démarrer le stream)
@@ -697,8 +700,8 @@ function plog(tag, msg, data) {
         if (S.confirmed !== 'transcode' && !S.tmpMode && (S.step === 'native' || S.step === 'remux')) {
             var fromMode = S.step;
             // A refused remux start (503 reaches the <video> as error 4) may be a busy server: this start only, once.
-            var thisStartOnly = fromMode === 'remux' && errCode === 4 && S.transientFalls < 1;
-            if (thisStartOnly) { S.transientFalls++; S.tmpMode = 'transcode'; } else S.step = S.confirmed = 'transcode';
+            var thisStartOnly = fromMode === 'remux' && errCode === 4;
+            if (thisStartOnly) { transientFall(); S.tmpMode = 'transcode'; } else S.step = S.confirmed = 'transcode';
             plog('ERROR', 'cascade → transcode' + (thisStartOnly ? ' (this start only)' : ''));
             sendTelemetry('mode_cascade', {mode: 'transcode', extra: {from: fromMode, error_code: errCode, lasting: !thisStartOnly}});
             hint.textContent = 'Transcodage en cours...'; hint.className = 'player-hint transcoding';
@@ -798,7 +801,7 @@ function plog(tag, msg, data) {
         clearTimeout(stableTimer);
         stableTimer = setTimeout(function() { S.stallCount = 0; }, 30000);
         var mode = curMode();
-        if (mode === 'remux') S.transientFalls = 0;
+        if (mode === 'remux' && !S.remuxWait) S.transientFalls = 0; // a remux played (not the old stream resumed during a keyframe wait)
         if ((mode === 'native' || mode === 'remux') && isVideo && !S.confirmed) {
             S.videoWidthTimer = setTimeout(function() {
                 if (player.videoWidth === 0) onFail();
@@ -894,7 +897,7 @@ function plog(tag, msg, data) {
             if (this._div) this._div.innerHTML = '';
             this._syncTrack();
             // Burning a picture subtitle forces the transcode: remember a remux to bring it back when the burn ends.
-            if (idx >= 0 && this.types[idx] === 'image' && !wasBurning) S.preBurnMode = curMode();
+            if (idx >= 0 && this.types[idx] === 'image' && !wasBurning) S.preBurnMode = S.confirmed || S.step; // the mode of the file, not of a passing transcode
             if (wasBurning && !(idx >= 0 && this.types[idx] === 'image')) {
                 if (S.preBurnMode === 'remux' && probeData && remuxPossible(probeData)) S.step = S.confirmed = 'remux';
                 S.preBurnMode = '';
@@ -1714,7 +1717,8 @@ function plog(tag, msg, data) {
         updateModeUI();
         modeBtn.addEventListener('click', function() {
             var pos = playPos(), m = curMode();
-            S.preBurnMode = ''; // an explicit choice of the viewer
+            S.preBurnMode = ''; S.pageSticky = false; // an explicit choice of the viewer
+            if (S.tmpMode) { S.tmpMode = ''; S.step = S.confirmed = 'transcode'; } // the passing transcode becomes what the label says
             // Cycle : native → [remux si MKV+activé] → x264-480p → x264-720p → x264-1080p → native
             var allQ = [480, 576, 720, 1080].filter(function(q) { return q <= (S.videoHeight || 1080); });
             var probeNative = probeData ? chooseModeFromProbe(probeData) === 'native' : true;

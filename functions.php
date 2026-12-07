@@ -1422,7 +1422,7 @@ function remux_start_lookup(string $path, float $t, bool $wantNext = false, floa
             . ' -of json ' . escapeshellarg($path) . ' 2>/dev/null';
         $out = shell_exec($cmd);
         $j = is_string($out) ? json_decode($out, true) : null;
-        return is_array($j) ? $j : null;
+        return is_array($j) && isset($j['format']) ? $j : null; // `{}` or no format = ffprobe did not really answer
     };
     $j = $run($t - 1.0);
     if ($j === null) return $failed;
