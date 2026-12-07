@@ -25,8 +25,10 @@ const url = `${origin}/dl/${token}?p=${encodeURIComponent(file)}&play=1`;
 await page.goto(url);
 await page.waitForFunction(() => window.__sbPlayer, null, { timeout: 15000 });
 await page.waitForLoadState('load'); await page.waitForTimeout(1500);
-for (let i = 0; i < 4; i++) { try { await page.evaluate(PROBE_JS); break; } catch (e) { await page.waitForTimeout(1500); } }
-await page.evaluate(async () => { try { await window.__probe.startAudio(); } catch (e) { window.__probe.audioErr = String(e); } });
+for (let i = 0; i < 5; i++) {
+  try { await page.waitForLoadState('load'); await page.evaluate(PROBE_JS); await page.evaluate(async () => { try { await window.__probe.startAudio(); } catch (e) { window.__probe.audioErr = String(e); } }); break; }
+  catch (e) { console.log('probe injection retry', i, String(e).slice(0, 80)); await page.waitForTimeout(2000); }
+}
 const state = () => page.evaluate(() => window.__sbPlayer.state());
 async function waitPlaying(timeout = 25000) {
   await page.waitForFunction(() => { const v = document.getElementById('player'); return !v.paused && v.readyState >= 3 && v.currentTime > 0.3; }, null, { timeout }).catch(() => {});

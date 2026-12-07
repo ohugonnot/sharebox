@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Remux (video copy) starts on the keyframe the server announces.** The picture of a remuxed stream can only start on a keyframe; the old player assumed it started at the requested time and showed the previous GOP (2 to 10 s of image error, measured). `keyframe.php` now answers `{prev,next,offsetPrev,ss,...}` for `mode=remux`, the player asks before opening the stream and uses `offsetPrev` as the stream's time origin; the sound is opened where the picture starts. Real cause of the old "remux desync": not non-monotone PTS. Transcoding is unchanged (it starts at the requested time).
+- `STREAM_REMUX_MODE` (`off` default, `optin`, `on`) and `STREAM_REMUX_MAX_KBPS` (12000): the server refuses `stream=remux` when `off`; above the bitrate ceiling, 10-bit H.264 or a video starting well after the sound, the player transcodes. Opt-in in a browser: `?remux=1` (or `localStorage sb_remux=1`).
+- `handlers/probe.php` also returns `pixFmt`, `profile`, `startTime`, `bitrate`, `videoDelay`, `videoOffset0`, `videoStart`.
+
 ### Added
 - **Multi-arch Docker image** (`linux/amd64`, `linux/arm64`) published to `ghcr.io/ohugonnot/sharebox` by GitHub Actions on `master` (`latest`) and `v*` tags; a smoke test (`tests/docker/smoke.sh`) must pass before publishing.
 - Built-in Docker `HEALTHCHECK`; `GET /` now redirects (302) to `/share/`.
