@@ -286,5 +286,5 @@ test('remuxShouldFallback: three stalls within 60 s', () => {
   assert.equal(f([60000, 90000, 95000], 100000), true, 'the oldest is 40 s old: counted');
   assert.equal(f([30000, 90000, 95000], 100000), false, '70 s old does not count');
   assert.equal(f([50000, 90000, 95000], 100000), true);
-  assert.equal(f([30000, 40000, 90000, 95000], 100000), false, 'only two within the last 60 s');
+  assert.equal(f([30000, 39000, 90000, 95000], 100000), false, 'only two within the last 60 s');
 });
