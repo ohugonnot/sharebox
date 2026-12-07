@@ -63,12 +63,12 @@ Then open `http://<ip>:8080` and log in as `admin` with the password printed in 
 
 **Streaming** -- 3 modes selected automatically via ffprobe:
 - **Native** for H.264/MP4 (zero CPU)
-- **Remux** for H.264/MKV (video copy, audio transcode to AAC)
+- **Remux** for H.264/MKV (video copy, audio transcode to AAC) -- opt-in, see [Remux](#remux)
 - **Transcode** for HEVC/AV1 (libx264 ultrafast on the fly)
 
 **GPU Transcoding** -- auto-detected. Intel VAAPI, NVIDIA NVENC, Raspberry Pi V4L2M2M. Falls back to software if no GPU. See [docs/GPU.md](docs/GPU.md).
 
-**Player** -- custom JS video player with keyboard shortcuts, subtitle overlay (SRT/ASS -> WebVTT), PGS/VOBSUB burn-in, multi-audio track selection, quality picker (480p-1080p), episode navigation with auto-next, resume playback, Picture-in-Picture, iOS Safari HLS support.
+**Player** -- custom JS video player with keyboard shortcuts, subtitle overlay (SRT/ASS -> WebVTT, every text track pre-cached in the background by a single ffmpeg pass), PGS/VOBSUB burn-in, multi-audio track selection, quality picker (480p-1080p), episode navigation with auto-next, resume playback, Picture-in-Picture, iOS Safari HLS support.
 
 ![Player in action](https://github.com/ohugonnot/sharebox/releases/download/v1.0.0/sharebox-demo.gif)
 
@@ -84,11 +84,35 @@ Then open `http://<ip>:8080` and log in as `admin` with the password printed in 
 
 ![Admin Panel](https://i.postimg.cc/dsFd7Cgz/image.png)
 
+## Remux
+
+Remux copies the H.264 video of an MKV into MP4 (`-c:v copy`) and transcodes only the audio to AAC: almost no CPU, but the source bitrate goes out, so it counts against the bandwidth quota.
+
+**How it works.** A copied video can only start on a keyframe. With `-ss` ffmpeg restarts from the previous keyframe, which used to put the picture 2 to 10 s before the sound (this was the real cause of the old "A/V desync", not DTS/AC3 audio). The server now probes the keyframe with `ffprobe -read_intervals` and announces it (`handlers/keyframe.php`); the player sets its time origin (`S.offset`) on that keyframe, and the sound is opened on a separate input shifted with `-itsoffset` so both start together.
+
+**Mode.** `STREAM_REMUX_MODE` in `config.php` (Docker: `SHAREBOX_STREAM_REMUX_MODE`):
+- `off` (default): the server refuses `stream=remux`; nothing changes for existing installs.
+- `optin`: only browsers that asked for it use remux, with `?remux=1` in the URL or `localStorage.sb_remux = '1'`.
+- `on`: remux is the default for eligible files (H.264 8-bit, no burnt-in subtitle, bitrate under `STREAM_REMUX_MAX_KBPS`, 12000 kb/s by default).
+
+The old boolean `STREAM_REMUX_ENABLED` (Docker: `SHAREBOX_STREAM_REMUX_ENABLED`) still works (`true` means `on`) but `STREAM_REMUX_MODE` wins when both are set.
+
+**Order of choice.** native, then remux, then transcode. If a start fails (probe slot busy, no keyframe found in 4 s, ffmpeg error), the player falls back to the next method for that start only; the file's saved mode is not changed. "Original (remux)" in the quality menu brings the remux back after a fallback.
+
+**Undeclared B-frames.** Some H.264 MKV files use B-frames that their header does not declare, which makes a copied stream stutter or desync. These are repaired on the fly (`-strict:v strict` plus a `setts` bitstream filter shifting the dts); the stream then announces a small start delay.
+
+**Known limits.**
+- HEVC and AV1 are never remuxed (transcoded).
+- Files with an inconsistent frame rate (for example 1080i HDTV captures) are transcoded instead of remuxed.
+- The AAC audio starts about 21 ms late (encoder priming).
+- When the first keyframe is late, a start at 0 begins on that keyframe.
+- Safari on iOS uses HLS and never remuxes.
+
 ## Contributing
 
 ShareBox works, but there's room to improve. If you're into PHP, ffmpeg, or browser video -- here's where help would be useful:
 
-**Known issue -- Remux mode has A/V desync.** The remux path (H.264 MKV -> MP4 without re-encoding video) produces audio drift on files with DTS/AC3 audio. It's disabled by default (`STREAM_REMUX_ENABLED = false`). Transcode works fine but costs more CPU. If you've dealt with ffmpeg `aresample` / PTS alignment, this is the one to look at -- see `handlers/stream_remux.php`.
+**Remux** is opt-in and still young -- real-world reports on unusual MKV files are welcome (see [Remux](#remux) below).
 
 **Other areas where PRs are welcome:**
 - Feature toggles -- ability to disable streaming, subtitles, or the dashboard from `config.php`
@@ -134,7 +158,8 @@ If `SHAREBOX_ADMIN_PASS` is omitted, a random 16-character password is printed i
 | `SHAREBOX_PORT` | `8080` | Host port published by `docker-compose.yml` |
 | `PUID` / `PGID` | *(unset)* | Optional user and group IDs |
 | `SHAREBOX_STREAM_MAX_CONCURRENT` | `4` | Max simultaneous ffmpeg processes |
-| `SHAREBOX_STREAM_REMUX_ENABLED` | `false` | Enable remux for H.264 MKV |
+| `SHAREBOX_STREAM_REMUX_MODE` | *(unset = off)* | Remux mode: `off`, `optin` or `on` (see [Remux](#remux)); wins over `SHAREBOX_STREAM_REMUX_ENABLED` |
+| `SHAREBOX_STREAM_REMUX_ENABLED` | `false` | Legacy switch: `true` is the same as mode `on` |
 | `SHAREBOX_BANDWIDTH_QUOTA_TB` | `100` | Monthly bandwidth quota (TB) |
 
 </details>

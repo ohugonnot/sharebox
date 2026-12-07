@@ -133,7 +133,8 @@ Only `127.0.0.1:8080` must appear. Set `SHAREBOX_DEMO_DATA=true` explicitly; it 
 | `SHAREBOX_PORT` | `8080` | Host port published by `docker-compose.yml` |
 | `PUID` / `PGID` | *(unset)* | Optional user and group IDs |
 | `SHAREBOX_STREAM_MAX_CONCURRENT` | `4` | Max simultaneous ffmpeg processes |
-| `SHAREBOX_STREAM_REMUX_ENABLED` | `false` | Enable remux for H.264 MKV (experimental) |
+| `SHAREBOX_STREAM_REMUX_MODE` | *(unset = off)* | Remux for H.264 MKV: `off`, `optin` (`?remux=1`) or `on`; wins over the legacy switch below |
+| `SHAREBOX_STREAM_REMUX_ENABLED` | `false` | Legacy: `true` is the same as mode `on` |
 | `SHAREBOX_BANDWIDTH_QUOTA_TB` | `100` | Monthly bandwidth quota for dashboard |
 
 </details>
@@ -291,7 +292,7 @@ Set `BASE_PATH` in `config.php` to `/mnt/media/`.
 
 ### Performance tips for Pi
 
-- **Disable remux** (already off by default): `define('STREAM_REMUX_ENABLED', false);`
+- **Disable remux** (already off by default): `define('STREAM_REMUX_MODE', 'off');`
 - **Lower max concurrent streams**: `define('STREAM_MAX_CONCURRENT', 1);` on 2 GB Pi
 - **Reduce encoding quality** for faster transcoding: `define('FFMPEG_PRESET', 'ultrafast'); define('FFMPEG_CRF', 28);`
 - **H.264 content plays natively** — zero CPU. Transcode only triggers for HEVC/AV1.
