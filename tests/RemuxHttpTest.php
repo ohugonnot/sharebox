@@ -346,6 +346,26 @@ class RemuxHttpTest extends TestCase
         $this->assertStringContainsString('non pris en charge', $out['subtitles'][0]['label']);
     }
 
+    public function testProbeDoesNotRespawnAPrecacheThatJustFailed(): void
+    {
+        $work = self::$servers['on']['work'];
+        $db = new PDO('sqlite:' . $work . '/share.db');
+        $this->json('on', 'p=subs.mkv&probe=1');
+        $this->waitCachedTracks('on', 3);
+        $db->exec('DELETE FROM subtitle_cache');
+        usleep(2500000);   // the previous worker is gone, its lock file is old
+        $marker = $work . '/sharebox_subprecache_' . md5(realpath(self::$syn . '/subs.mkv')) . '.lock.failed';
+        touch($marker);
+        $before = substr_count((string)@file_get_contents($work . '/stream.log'), 'SUBTITLE bg-precache');
+        $this->json('on', 'p=subs.mkv&probe=1');
+        usleep(1500000);
+        $this->assertSame($before, substr_count((string)@file_get_contents($work . '/stream.log'), 'SUBTITLE bg-precache'), 'failed a moment ago: no new full read');
+        $this->assertSame(0, (int)$db->query('SELECT count(*) FROM subtitle_cache')->fetchColumn());
+        unlink($marker);
+        $this->json('on', 'p=subs.mkv&probe=1');   // marker gone: the pre-cache starts again
+        $this->assertSame(3, $this->waitCachedTracks('on', 3));
+    }
+
     public function testNonFiniteStartIsTakenAsNoStartAndHugeOneIsBounded(): void
     {
         // 1e999 is INF for PHP: no start at all (the stream begins at the beginning), never INF in a command line.

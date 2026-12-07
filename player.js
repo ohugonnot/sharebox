@@ -922,7 +922,7 @@ function plog(tag, msg, data) {
         },
         // isRetry: called by our own timer (same track): the counters go on; a user's choice starts them again.
         load: function(idx, isRetry) {
-            if (!isRetry) { this._emptyRetries = 0; this._busyWaited = 0; }
+            if (!isRetry) { this._emptyRetries = 0; this._busyStart = Date.now(); }
             if (/^Chargement des sous-titres/.test(hint.textContent)) hint.textContent = '';
             plog('SUBS', 'load idx=' + idx + ' type=' + (this.types[idx]||'off') + ' wasBurning=' + (S.burnSub >= 0));
             var gen = ++this._gen;
@@ -965,10 +965,14 @@ function plog(tag, msg, data) {
                         if (t && t.failed) { giveUp(); return; }
                         if (t && t.busy) {
                             // A time budget (the longest pre-cache of a huge file lasts 40 min), not a count of tries
-                            self._busyWaited = (self._busyWaited || 0) + t.wait;
-                            if (self._busyWaited > SUBS_BUSY_BUDGET_MS) { giveUp(); return; }
-                            hint.textContent = self._busyWaited > 30000 ? 'Chargement des sous-titres\u2026 (long sur un gros fichier)' : 'Chargement des sous-titres\u2026';
-                            hint.className = 'player-hint';
+                            // Real time since the user's choice (each request is held by the server for a few seconds too)
+                            var waited = Date.now() - (self._busyStart || Date.now());
+                            if (waited + t.wait > SUBS_BUSY_BUDGET_MS) { giveUp(); return; }
+                            // Never hide another message (a final playback error) behind the waiting one
+                            if (!hint.textContent || /^Chargement des sous-titres/.test(hint.textContent)) {
+                                hint.textContent = waited > 30000 ? 'Chargement des sous-titres\u2026 (long sur un gros fichier)' : 'Chargement des sous-titres\u2026';
+                                hint.className = 'player-hint';
+                            }
                             setTimeout(function() { if (gen === self._gen) self.load(idx, true); }, t.wait);
                             return;
                         }
@@ -2118,6 +2122,7 @@ function plog(tag, msg, data) {
         clearTimeout(S.fsHideTimer);
         seekCo.cancel();
         clearTimeout(S.failRetryTimer);
+        ++Subs._gen;   // a pending subtitle wait / answer must not fire after the player is gone
         if (Subs._ro) Subs._ro.disconnect();
         if (Subs._trackUrl) { URL.revokeObjectURL(Subs._trackUrl); Subs._trackUrl = null; }
         player.pause();

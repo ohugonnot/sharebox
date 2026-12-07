@@ -1901,7 +1901,8 @@ function subtitle_precache_spawn_cmd(string $path, int $mtime, array $tracks, st
 function subtitle_precache_spawn(PDO $db, string $path, int $mtime, array $subs): void {
     $missing = subtitle_precache_missing($db, $path, $mtime, subtitle_precache_text_tracks($subs));
     $lockPath = subtitle_precache_lock_path($path);
-    if (!$missing || subtitle_precache_running($lockPath)) return;
+    // A pass that failed a moment ago (timeout on a huge file...) would fail again: no new full read at every opening
+    if (!$missing || subtitle_precache_running($lockPath) || subtitle_precache_failed($lockPath)) return;
     @touch($lockPath);
     shell_exec(subtitle_precache_spawn_cmd($path, $mtime, $missing, DB_PATH, $lockPath, ffmpeg_log_path()));
     stream_log('SUBTITLE bg-precache | tracks=' . implode(',', $missing) . ' | ' . basename($path));

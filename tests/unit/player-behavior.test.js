@@ -463,6 +463,34 @@ test('subtitles: pref_subs never picks an unsupported track', async () => {
   assert.equal(String(p.select('subtitle').value), '1');
 });
 
+test('subtitles: the wait budget is real time (the server holds each request), not the sum of the Retry-After', async () => {
+  const p = await subsSetup(); await choose(p, 0);
+  let n = 0, last = '';
+  for (; n < 1000; n++) {
+    const r = subReqs(p, 0); if (r.length <= n) break;
+    await p.tick(4000);                                   // the server waits 4 s before answering 503
+    r[n].resolve('', 503, { 'retry-after': '4' }); await p.flush(); last = hintOf(p);
+    await p.tick(4100);
+  }
+  assert.ok(n >= 270 && n <= 310, '40 minutes of clock = about 300 requests of 8 s, got ' + n);
+  assert.equal(last, 'Sous-titres indisponibles');
+});
+
+test('subtitles: leaving the page stops the waiting (no request after __destroyPlayer)', async () => {
+  const p = await subsSetup(); await choose(p, 0);
+  subReqs(p, 0)[0].resolve('', 503, { 'retry-after': '4' }); await p.flush();
+  p.win.__destroyPlayer();
+  await p.tick(20000);
+  assert.equal(subReqs(p, 0).length, 1);
+});
+
+test('subtitles: the waiting message does not hide another message', async () => {
+  const p = await subsSetup(); await choose(p, 0);
+  p.els['hint'].querySelector('.player-hint-text').textContent = 'Erreur de lecture définitive';
+  subReqs(p, 0)[0].resolve('', 503, { 'retry-after': '4' }); await p.flush();
+  assert.equal(hintOf(p), 'Erreur de lecture définitive');
+});
+
 test('next-episode preload asks for the probe without the subtitle pre-cache', async () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'player.js'), 'utf8');
   assert.match(src, /'probe=1&noprecache=1'|probe=1\&noprecache=1/);
