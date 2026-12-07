@@ -1,0 +1,237 @@
+<?php
+
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Remux over HTTP, through the real download.php (tools/remux-recette/router.php serves it on a throwaway port with
+ * its own database and slot files): the mode switch, the keyframe lookup, the start the server refuses to guess, and
+ * the ffmpeg child that must die with the client. Needs ffmpeg/ffprobe (fixture), skipped without; never run as root.
+ */
+#[Group('ffmpeg')]
+class RemuxHttpTest extends TestCase
+{
+    private static string $work = '';
+    private static string $syn = '';
+    /** @var array<string, array{proc:resource, port:int, work:string}> */
+    private static array $servers = [];
+
+    private static function sh(string $cmd): string
+    {
+        return (string)shell_exec($cmd . ' 2>/dev/null');
+    }
+
+    private static function startServer(string $key, ?string $mode, string $pathPrefix = ''): void
+    {
+        $probe = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        if ($probe === false) self::markTestSkipped('Cannot allocate a local port');
+        $port = (int)explode(':', stream_socket_get_name($probe, false))[1];
+        fclose($probe);
+        $work = self::$work . '/work-' . $key;
+        mkdir($work, 0755, true);
+        $env = ['PATH' => $pathPrefix . getenv('PATH'), 'SBR_ROOT' => realpath(__DIR__ . '/..'), 'SBR_WORK' => $work, 'SBR_SYN' => self::$syn, 'HOME' => self::$work];
+        if ($mode !== null) $env['SBR_REMUX_MODE'] = $mode;
+        $cmd = sprintf('exec %s -d display_errors=0 -S 127.0.0.1:%d %s', escapeshellarg(PHP_BINARY), $port, escapeshellarg(realpath(__DIR__ . '/../tools/remux-recette/router.php')));
+        $proc = proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'a'], 2 => ['file', '/dev/null', 'a']], $pipes, null, $env);
+        for ($i = 0; $i < 50; $i++) {
+            $fp = @fsockopen('127.0.0.1', $port, $e1, $e2, 0.2);
+            if ($fp) { fclose($fp); self::$servers[$key] = ['proc' => $proc, 'port' => $port, 'work' => $work]; return; }
+            usleep(100000);
+        }
+        proc_terminate($proc);
+        self::markTestSkipped('php -S did not start');
+    }
+
+    public static function setUpBeforeClass(): void
+    {
+        if (posix_geteuid() === 0) self::markTestSkipped('Never run as root');
+        if (!preg_match('/libx264/', self::sh('ffmpeg -hide_banner -encoders')) || self::sh('ffprobe -version') === '') {
+            self::markTestSkipped('ffmpeg with libx264 and ffprobe are needed');
+        }
+        self::$work = sys_get_temp_dir() . '/sb_remuxhttp_' . bin2hex(random_bytes(5));
+        self::$syn = self::$work . '/syn';
+        mkdir(self::$syn . '/', 0755, true);
+        // 20 s, keyframes every 5 s, B-frames, AC3: the nominal case
+        self::sh('ffmpeg -nostdin -v error -y -f lavfi -i testsrc2=s=160x90:r=25:d=20 -f lavfi -i "anoisesrc=color=pink:seed=42:amplitude=0.3:sample_rate=48000:duration=20"'
+            . ' -c:v libx264 -preset ultrafast -crf 35 -bf 3 -g 125 -keyint_min 125 -sc_threshold 0 -threads 1 -c:a ac3 -b:a 96k ' . escapeshellarg(self::$syn . '/film.mkv'));
+        file_put_contents(self::$syn . '/broken.mkv', 'this is not a matroska file');
+        if (!is_file(self::$syn . '/film.mkv')) { self::cleanUp(); self::markTestSkipped('could not build the fixture'); }
+        // A fake ffmpeg that never ends (the real ffprobe stays): the only way out is the client leaving.
+        mkdir(self::$work . '/fakebin', 0755, true);
+        file_put_contents(self::$work . '/fakebin/ffmpeg', "#!/bin/sh\necho \$\$ > " . escapeshellarg(self::$work . '/fake.pid') . "\nexec yes FAKE-STREAM\n");
+        chmod(self::$work . '/fakebin/ffmpeg', 0755);
+        self::startServer('off', null);
+        self::startServer('optin', 'optin');
+        self::startServer('on', 'on');
+        self::startServer('fake', 'on', self::$work . '/fakebin:');
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        self::cleanUp();
+    }
+
+    private static function cleanUp(): void
+    {
+        foreach (self::$servers as $s) {
+            if (!is_resource($s['proc'])) continue;
+            $st = proc_get_status($s['proc']);
+            if ($st['running']) {
+                @posix_kill($st['pid'], SIGTERM);
+                for ($i = 0; $i < 20 && proc_get_status($s['proc'])['running']; $i++) usleep(50000);
+                if (proc_get_status($s['proc'])['running']) @posix_kill($st['pid'], SIGKILL);
+            }
+            proc_close($s['proc']);
+        }
+        self::$servers = [];
+        if (self::$work !== '' && str_starts_with(self::$work, sys_get_temp_dir() . '/sb_remuxhttp_')) {
+            shell_exec('rm -rf -- ' . escapeshellarg(self::$work));
+        }
+    }
+
+    /** @return array{int, string, array<string,string>} status, body, headers (lower-cased names) */
+    private function get(string $server, string $qs, int $maxBytes = 0, float $timeout = 20.0): array
+    {
+        $port = self::$servers[$server]['port'];
+        $fp = stream_socket_client("tcp://127.0.0.1:$port", $en, $es, 5);
+        $this->assertNotFalse($fp);
+        fwrite($fp, "GET /dl/syn?$qs HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        stream_set_timeout($fp, (int)ceil($timeout));
+        $raw = '';
+        $deadline = microtime(true) + $timeout;
+        while (!feof($fp) && microtime(true) < $deadline) {
+            $chunk = fread($fp, 65536);
+            if ($chunk === false || ($chunk === '' && stream_get_meta_data($fp)['timed_out'])) break;
+            $raw .= $chunk;
+            if ($maxBytes > 0 && strlen($raw) >= $maxBytes) break;
+        }
+        fclose($fp);
+        [$head, $body] = array_pad(explode("\r\n\r\n", $raw, 2), 2, '');
+        $lines = explode("\r\n", $head);
+        preg_match('#^HTTP/\S+ (\d+)#', $lines[0], $m);
+        $headers = [];
+        foreach (array_slice($lines, 1) as $l) if (str_contains($l, ':')) { [$k, $v] = explode(':', $l, 2); $headers[strtolower(trim($k))] = trim($v); }
+        return [(int)($m[1] ?? 0), $body, $headers];
+    }
+
+    /** @return array<string,mixed> */
+    private function json(string $server, string $qs): array
+    {
+        [$code, $body] = $this->get($server, $qs);
+        $j = json_decode($body, true);
+        $this->assertIsArray($j, "JSON expected, got HTTP $code: " . substr($body, 0, 120));
+        return $j;
+    }
+
+    // ── keyframe lookup ──
+
+    public function testKeyframeRemuxModeReturnsTheRealStart(): void
+    {
+        $j = $this->json('on', 'p=film.mkv&keyframe=7.3&mode=remux');
+        $this->assertTrue($j['ok']);
+        $this->assertEqualsWithDelta(5.0, $j['prev'], 0.02, 'GOP of 5 s: the keyframe before 7.3 s');
+        $this->assertEqualsWithDelta(10.0, $j['next'], 0.02);
+        $this->assertEqualsWithDelta($j['prev'] - $j['delay'], $j['offsetPrev'], 0.0002);
+        $this->assertEqualsWithDelta($j['next'] - $j['delay'], $j['offsetNext'], 0.0002);
+        $this->assertGreaterThan($j['prev'], $j['ss']);
+    }
+
+    public function testKeyframeLegacyContractNoLongerEchoesTheRequest(): void
+    {
+        $j = $this->json('on', 'p=film.mkv&keyframe=7.3');
+        $this->assertTrue($j['ok']);
+        $this->assertNotEquals(7.3, $j['pts'], 'the old handler returned the requested time (ffprobe has no -ss)');
+        $this->assertEqualsWithDelta(5.0, $j['pts'], 0.02);
+    }
+
+    public function testKeyframeUnknownIsNeverGuessed(): void
+    {
+        $j = $this->json('on', 'p=broken.mkv&keyframe=7.3&mode=remux');
+        $this->assertFalse($j['ok']);
+        $this->assertArrayNotHasKey('prev', $j);
+        $this->assertArrayNotHasKey('pts', $j);
+    }
+
+    public function testKeyframeWithAllProbeSlotsBusyIsUnknown(): void
+    {
+        $held = [];
+        for ($i = 1; $i <= PROBE_MAX_CONCURRENT; $i++) {
+            $fp = fopen(self::$servers['on']['work'] . "/sharebox_probe_slot_$i.lock", 'w');
+            $this->assertTrue(flock($fp, LOCK_EX | LOCK_NB));
+            $held[] = $fp;
+        }
+        try {
+            $j = $this->json('on', 'p=film.mkv&keyframe=7.3&mode=remux');
+            $this->assertFalse($j['ok']);
+            $this->assertSame('busy', $j['reason']);
+        } finally {
+            foreach ($held as $fp) { flock($fp, LOCK_UN); fclose($fp); }
+        }
+    }
+
+    // ── mode switch ──
+
+    public function testOffRefusesRemuxOnTheServer(): void
+    {
+        [$code, $body] = $this->get('off', 'p=film.mkv&stream=remux&audio=0');
+        $this->assertSame(403, $code);
+        $this->assertSame('remux_disabled', json_decode($body, true)['error'] ?? null);
+        $log = (string)@file_get_contents(self::$servers['off']['work'] . '/stream.log');
+        $this->assertStringNotContainsString('REMUX start', $log, 'a refused request must not start anything');
+    }
+
+    public function testOptinAndOnServeRemux(): void
+    {
+        foreach (['optin', 'on'] as $srv) {
+            [$code, $body, $h] = $this->get($srv, 'p=film.mkv&stream=remux&audio=0', 0, 30);
+            $this->assertSame(200, $code, $srv);
+            $this->assertSame('video/mp4', $h['content-type'] ?? '');
+            $this->assertStringContainsString('ftyp', substr($body, 0, 64), 'fragmented MP4 body');
+        }
+    }
+
+    public function testRemuxFromAKeyframeStartsOnIt(): void
+    {
+        [$code, $body] = $this->get('on', 'p=film.mkv&stream=remux&audio=0&start=5.005', 0, 30);
+        $this->assertSame(200, $code);
+        $f = self::$work . '/from5.mp4';
+        file_put_contents($f, $body);
+        $j = json_decode(self::sh('ffprobe -v error -select_streams v:0 -read_intervals %+#1 -show_entries packet=pts_time,flags -of json ' . escapeshellarg($f)), true);
+        $this->assertStringContainsString('K', $j['packets'][0]['flags'] ?? '', 'the stream begins on a keyframe');
+        $info = json_decode(self::sh('ffprobe -v error -show_entries format=duration -of json ' . escapeshellarg($f)), true);
+        $this->assertEqualsWithDelta(15.0, (float)$info['format']['duration'], 0.3, '20 s file started at 5 s');
+    }
+
+    public function testUnknownStartIs503NotAGuess(): void
+    {
+        [$code, $body] = $this->get('on', 'p=broken.mkv&stream=remux&audio=0&start=5', 0, 15);
+        $this->assertSame(503, $code);
+        $this->assertSame('remux_start_unknown', json_decode($body, true)['error'] ?? null);
+    }
+
+    // ── client leaves ──
+
+    public function testFfmpegDiesWhenTheClientLeavesAfterASeek(): void
+    {
+        $pidFile = self::$work . '/fake.pid';
+        @unlink($pidFile);
+        $port = self::$servers['fake']['port'];
+        $fp = stream_socket_client("tcp://127.0.0.1:$port", $en, $es, 5);
+        fwrite($fp, "GET /dl/syn?p=film.mkv&stream=remux&audio=0&start=7.3 HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        $got = '';
+        $deadline = microtime(true) + 15;
+        while (strlen($got) < 200000 && microtime(true) < $deadline) { $c = fread($fp, 65536); if ($c === false || $c === '') break; $got .= $c; }
+        $this->assertGreaterThan(1000, strlen($got), 'the fake stream flows');
+        $pid = (int)@file_get_contents($pidFile);
+        $this->assertGreaterThan(1, $pid, 'fake ffmpeg started');
+        fclose($fp);                                   // the client leaves
+        $dead = false;
+        for ($i = 0; $i < 100; $i++) {                 // 5 s
+            usleep(50000);
+            $stat = @file_get_contents("/proc/$pid/stat");
+            if ($stat === false || preg_match('/^\d+ \(.*\) Z /', $stat)) { $dead = true; break; }
+        }
+        if (!$dead) @posix_kill($pid, SIGKILL);
+        $this->assertTrue($dead, 'ffmpeg must be gone within 5 s of the client leaving');
+    }
+}

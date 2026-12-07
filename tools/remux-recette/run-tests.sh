@@ -2,7 +2,7 @@
 # run-tests.sh [phpunit args]  -- the repo's PHPUnit suite as www-data (never root, see CLAUDE.md), on a copy of the
 # worktree (www-data cannot enter /root) and in a private /tmp (SemaphoreTest empties /tmp/sharebox_stream_slot_*).
 set -e
-WT=$(realpath "$(dirname "$0")/../..")
+WT=${SBR_WT:-$(realpath "$(dirname "$0")/../..")}
 RUN=${SBR_RUN_DIR:-/var/tmp/sbr/run-wt}
 mkdir -p "$RUN" "$RUN.tmp"
 rsync -aL --delete --exclude .git --exclude node_modules --exclude .phpunit.cache --exclude data --exclude test-results --exclude bench "$WT"/ "$RUN"/

@@ -512,6 +512,7 @@ function plog(tag, msg, data) {
                 var pick = d && d.ok ? PlayerSeek.pickKeyframe(d, forwardFrom) : null;
                 if (!pick) { fail('keyframe_unknown'); return; }
                 S.offset = pick.offset;
+                Subs._syncTrack(); // iOS <track> cues follow S.offset
                 plog('STREAM', 'remux start t=' + t.toFixed(2) + ' → keyframe ' + pick.start.toFixed(3) + ' (' + pick.which + ') offset=' + pick.offset.toFixed(3));
                 loadSource('remux', pick.start);
             })

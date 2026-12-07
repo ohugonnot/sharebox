@@ -177,7 +177,7 @@ def audio_sync(src, out, C, a_idx=0, dur=15.0, win=2.0, rate=8000, t0=0.0, src_s
         lag, conf = one(a, a + step)
         if lag is not None: wins.append((a / rate + t0, -lag * 1000.0, conf))   # content later in ref => out early? see doc
     glob, gconf = one(0, len(o) - len(o) % rate) if len(o) >= rate else (None, 0)
-    ms = [w[1] for w in wins if w[2] > 6]
+    ms = [w[1] for w in wins if w[2] > 25]
     steps = [abs(ms[i + 1] - ms[i]) for i in range(len(ms) - 1)]
     return dict(global_ms=None if glob is None else -glob * 1000.0, windows=wins,
                 step_max_ms=max(steps) if steps else 0.0, median_ms=statistics.median(ms) if ms else None,

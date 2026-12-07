@@ -127,7 +127,8 @@ def measure_point(a, src, srcinfo, name, T, keep):
         if sy:
             res.update(audio_global_ms=None if sy['global_ms'] is None else round(sy['global_ms'], 1), audio_median_ms=None if sy['median_ms'] is None else round(sy['median_ms'], 1),
                        audio_max_abs_ms=None if sy['max_abs_ms'] is None else round(sy['max_abs_ms'], 1), audio_step_max_ms=round(sy['step_max_ms'], 1),
-                       first_sound_s=None if sy['first_sound'] is None else round(sy['first_sound'], 3), windows=len([w for w in sy['windows'] if w[2] > 6]))
+                       first_sound_s=None if sy['first_sound'] is None else round(sy['first_sound'], 3), windows=len([w for w in sy['windows'] if w[2] > 25]),
+                       win_data=[[round(float(w[0]), 1), round(float(w[1]), 1), round(float(w[2]), 1)] for w in sy['windows']])
     if gen.get('info'): res['info'] = gen['info']
     if not a.keepfiles: os.unlink(out)
     return res

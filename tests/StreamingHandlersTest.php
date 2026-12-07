@@ -33,16 +33,20 @@ class StreamingHandlersTest extends TestCase
 
     public function testRemuxHandlerUsesConfigurableFilter(): void
     {
-        $source = file_get_contents(__DIR__ . '/../handlers/stream_remux.php');
+        // The command line lives in buildRemuxCmd() (functions.php), which the handler calls.
+        $this->assertStringContainsString('buildRemuxCmd(', file_get_contents(__DIR__ . '/../handlers/stream_remux.php'));
+        $source = file_get_contents(__DIR__ . '/../functions.php');
+        preg_match('/function buildRemuxCmd.*?\n}\n/s', $source, $m);
+        $this->assertNotEmpty($m, 'buildRemuxCmd doit exister');
         $this->assertStringContainsString(
             'FFMPEG_REMUX_AUDIO_FILTER',
-            $source,
-            'stream_remux.php doit utiliser la constante FFMPEG_REMUX_AUDIO_FILTER'
+            $m[0],
+            'buildRemuxCmd doit utiliser la constante FFMPEG_REMUX_AUDIO_FILTER'
         );
         // Plus de hardcoding async=2000
         $this->assertStringNotContainsString(
             'aresample=async=2000',
-            $source,
+            $m[0],
             'Remux ne doit plus avoir async=2000 hardcodé (passé en config)'
         );
     }
@@ -53,7 +57,7 @@ class StreamingHandlersTest extends TestCase
      */
     public function testRemuxUsesFpsModePassthrough(): void
     {
-        $source = file_get_contents(__DIR__ . '/../handlers/stream_remux.php');
+        $source = file_get_contents(__DIR__ . '/../functions.php');
         $this->assertStringContainsString(
             '-fps_mode passthrough',
             $source,
@@ -261,21 +265,46 @@ class StreamingHandlersTest extends TestCase
         $this->assertLessThan($ifPos, $initPos, '$is_new_stream = false doit précéder le if');
     }
 
-    // ── Player JS : AbortController pour keyframe fetch ─────────────────
+    // ── Player JS : the start keyframe is asked BEFORE the remux stream, and only for it ──
 
     public function testPlayerJsUsesAbortControllerForKeyframe(): void
     {
         $source = file_get_contents(__DIR__ . '/../player.js');
-        $this->assertStringContainsString(
-            'keyframeAbort',
-            $source,
-            'player.js doit stocker un AbortController pour annuler les keyframe lookups obsolètes'
-        );
-        // Vérifier qu'on abort() avant de lancer un nouveau fetch
-        $abortPos = strpos($source, 'keyframeAbort) S.keyframeAbort.abort()');
-        $fetchPos = strpos($source, "keyframe=' + t.toFixed");
+        $this->assertStringContainsString('keyframeAbort', $source, 'player.js doit stocker un AbortController pour annuler les keyframe lookups obsolètes');
+        // startStream() annule le précédent lookup avant de démarrer (et donc avant le nouveau fetch de startRemux)
+        preg_match('/function startStream\(.*?\n    }\n/s', $source, $m);
+        $abortPos = strpos($m[0] ?? '', 'S.keyframeAbort.abort()');
+        $startPos = strpos($m[0] ?? '', 'startRemux(');
         $this->assertNotFalse($abortPos, 'Doit appeler abort() sur le précédent controller');
-        $this->assertLessThan($fetchPos, $abortPos, 'abort() doit précéder le nouveau fetch');
+        $this->assertLessThan($startPos, $abortPos, 'abort() doit précéder le nouveau fetch');
+    }
+
+    /**
+     * The transcode starts at T exactly (decoded seek): a keyframe offset applied there would shift position and subtitles
+     * by up to a GOP. The only keyframe request lives in startRemux(), and the transcode/HLS path never sets an offset
+     * other than the requested time.
+     */
+    public function testKeyframeIsAskedOnlyByTheRemuxStart(): void
+    {
+        $source = file_get_contents(__DIR__ . '/../player.js');
+        $this->assertSame(1, substr_count($source, "'keyframe=' + t.toFixed"), 'un seul fetch keyframe dans le lecteur');
+        $this->assertSame(1, substr_count($source, "keyframe='"), 'un seul appel keyframe=');
+        preg_match('/function startRemux\(.*?\n    }\n/s', $source, $m);
+        $this->assertNotEmpty($m);
+        $this->assertStringContainsString("keyframe=' + t.toFixed", $m[0], 'le fetch keyframe est dans startRemux');
+        preg_match('/function startStream\(.*?\n    }\n/s', $source, $s);
+        $this->assertNotEmpty($s);
+        $this->assertStringContainsString("if (mode === 'remux' && isVideo) { startRemux(", $s[0]);
+        $this->assertStringContainsString('S.offset = resumeAt || 0;', $s[0], 'transcode: offset = temps demandé');
+        $this->assertStringNotContainsString('keyframe', preg_replace('/startRemux|keyframeAbort/', '', $s[0]), 'startStream ne parle pas de keyframe hors remux');
+    }
+
+    public function testKeyframeHandlerNeverEchoesTheRequestedTime(): void
+    {
+        $source = file_get_contents(__DIR__ . '/../handlers/keyframe.php');
+        $this->assertStringNotContainsString('-ss', $source, 'ffprobe n\'a pas d\'option -ss');
+        $this->assertStringContainsString("'ok' => false", $source);
+        $this->assertDoesNotMatchRegularExpression('/\?\?\s*\$seekSec|:\s*\$seekSec\s*;/', $source, 'jamais la valeur demandée en repli');
     }
 
     // ── Player JS : state machine fields ────────────────────────────────
@@ -292,7 +321,7 @@ class StreamingHandlersTest extends TestCase
             'audioIdx', 'quality', 'filter', 'burnSub',
             'isMP4', 'isMKV', 'speed', 'dragging',
             'seekPending', 'hasFailed', 'stallCount',
-            'videoHeight', 'seekGen', 'keyframeAbort',
+            'videoHeight', 'startGen', 'keyframeAbort',
         ];
         foreach ($requiredFields as $field) {
             $this->assertMatchesRegularExpression(
@@ -486,13 +515,13 @@ class StreamingHandlersTest extends TestCase
     public function testPlayerJsLateProbeRestartUsesRealTime(): void
     {
         $source = file_get_contents(__DIR__ . '/../player.js');
-        // Le bloc "late probe restart" doit appeler startStream(realTime()), pas startStream(savedPos)
+        // Le bloc "late probe restart" doit reprendre à la position courante (playPos() = saut en attente, sinon realTime()), pas savedPos
         preg_match('/late probe restart.*?startStream\((\w+(?:\(\))?)\)/s', $source, $m);
         $this->assertNotEmpty($m, 'Le bloc late probe restart doit exister');
-        $this->assertSame(
-            'realTime()',
+        $this->assertContains(
             $m[1],
-            'Late probe restart doit utiliser realTime() pour reprendre à la position courante, pas savedPos'
+            ['realTime()', 'playPos()'],
+            'Late probe restart doit reprendre à la position courante, pas savedPos'
         );
     }
 
@@ -501,13 +530,13 @@ class StreamingHandlersTest extends TestCase
     public function testPlayerJsSyncTrackAfterKeyframeCorrection(): void
     {
         $source = file_get_contents(__DIR__ . '/../player.js');
-        // Après "S.offset = d.pts", on doit trouver _syncTrack() dans les lignes suivantes (conditionné sur isIOS)
-        preg_match('/S\.offset = d\.pts;(.{0,200})/s', $source, $m);
-        $this->assertNotEmpty($m, 'La correction keyframe S.offset = d.pts doit exister');
+        // Après "S.offset = pick.offset" (le décalage vient du serveur, avant le flux), _syncTrack() dans les lignes suivantes
+        preg_match('/S\.offset = pick\.offset;(.{0,200})/s', $source, $m);
+        $this->assertNotEmpty($m, 'Le décalage remux S.offset = pick.offset doit exister');
         $this->assertStringContainsString(
             '_syncTrack()',
             $m[1],
-            'Après correction keyframe (S.offset = d.pts), _syncTrack() doit être appelé pour resync iOS <track>'
+            'Après le décalage keyframe, _syncTrack() doit être appelé pour resync iOS <track>'
         );
     }
 
@@ -611,7 +640,7 @@ class StreamingHandlersTest extends TestCase
     {
         $source = file_get_contents(__DIR__ . '/../player.js');
         // Extraire le corps de startStream
-        preg_match('/function startStream\(resumeAt\)\s*\{(.*?)\n    \}/s', $source, $m);
+        preg_match('/function startStream\(resumeAt(?:, opts)?\)\s*\{(.*?)\n    \}/s', $source, $m);
         $this->assertNotEmpty($m, 'startStream doit exister');
         $this->assertStringContainsString(
             'clearStallWatchdog()',
@@ -903,14 +932,11 @@ class StreamingHandlersTest extends TestCase
     public function testPlayerJsTouchSeekUsesSeekToFraction(): void
     {
         $source = file_get_contents(__DIR__ . '/../player.js');
-        // Le touchend dans la zone vidéo (swipe seek) doit utiliser seekToFraction
-        preg_match('/touchend.*?swiping.*?duration(.*?)\}\);/s', $source, $m);
+        // Le touchend du swipe (zone vidéo) passe par seekRelative (debounce + coalescing), jamais par startStream direct
+        preg_match('/if \(!swiping\) \{ touchStartX = 0; return; \}(.*?)\n            \}\);/s', $source, $m);
         $this->assertNotEmpty($m, 'Le handler touchend swipe doit exister');
-        $this->assertStringContainsString(
-            'seekToFraction',
-            $m[0],
-            'Le touch-seek doit utiliser seekToFraction (avec debounce) au lieu de startStream direct'
-        );
+        $this->assertStringContainsString('seekRelative(skip)', $m[1], 'Le touch-seek doit utiliser seekRelative (avec debounce)');
+        $this->assertStringNotContainsString('startStream(', $m[1]);
     }
 
     // ── HLS handler : setsid pour ffmpeg background ─────────────────────
