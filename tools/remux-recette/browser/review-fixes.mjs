@@ -64,5 +64,31 @@ const st = (page) => page.evaluate(() => { const s = window.__sbPlayer.state(); 
   }
   await ctx.close();
 }
+// ---- 3. keyframe answers busy once, then ok: this start transcodes, nothing is saved, the next jump and a reload remux again
+{
+  const { ctx, page, reqs } = await open(arg('file', 'g10_b.mkv'));
+  await page.waitForTimeout(2000);
+  let n = 0;
+  await page.route('**/*keyframe=*', async (route) => { if (n++ === 0) await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":false,"reason":"busy"}' }); else await route.continue(); });
+  const bar = await page.$('#seek-bar'); const box = await bar.boundingBox();
+  reqs.length = 0;
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height / 2);
+  await page.waitForTimeout(2500); await waitPlaying(page); await page.waitForTimeout(500);
+  const a = await st(page);
+  const streamsA = reqs.filter((r) => /stream=/.test(r.url)).map((r) => r.url);
+  await page.waitForTimeout(16000);                                          // the 15 s save
+  const saved = await page.evaluate(() => { const k = Object.keys(localStorage).find((x) => x.startsWith('player_cfg_')); return k ? JSON.parse(localStorage.getItem(k)).mode : null; });
+  reqs.length = 0;
+  await page.mouse.click(box.x + box.width * 0.25, box.y + box.height / 2);
+  await page.waitForTimeout(2500); await waitPlaying(page); await page.waitForTimeout(500);
+  const b = await st(page);
+  const streamsB = reqs.filter((r) => /stream=/.test(r.url)).map((r) => r.url);
+  await page.unroute('**/*keyframe=*');
+  await page.reload(); await page.waitForFunction(() => window.__sbPlayer, null, { timeout: 15000 }); await page.waitForTimeout(2500);
+  const c = await st(page);
+  out.busy = { firstJump: { mode: a.mode, streams: streamsA }, savedModeAfter16s: saved, nextJump: { mode: b.mode, streams: streamsB }, afterReload: c.mode };
+  console.log(JSON.stringify(out.busy));
+  await ctx.close();
+}
 await browser.close();
 console.log('RESULT', JSON.stringify({ delayFinal: out.delay.final.rt, advances: out.gop20.map((g) => g.advanced) }));

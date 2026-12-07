@@ -78,6 +78,21 @@ class RemuxStartInfoTest extends TestCase
         $this->assertSame($first['prev'], $rounded['prev']);
     }
 
+    /** A real start_time gives pts that are not whole milliseconds (-6.7 ms...): the player sends the keyframe back rounded
+     * to the millisecond, which can be below the keyframe. Without the 1 ms of slack the server would start on the keyframe before. */
+    public function testKeyframeWithSubMillisecondPtsIsFoundFromTheRoundedValue(): void
+    {
+        $j = $this->mkv(-0.0067);
+        $j['packets'] = [
+            ['pts_time' => '10.000400', 'flags' => 'K__'], ['pts_time' => '20.000400', 'flags' => 'K__'], ['pts_time' => '30.000400', 'flags' => 'K__'],
+        ];
+        $first = remux_parse_start_info($j, 25.0);
+        $this->assertSame(20.0071, $first['prev']);                         // 20.0004 + 0.0067
+        $again = remux_parse_start_info($j, round($first['prev'], 3));       // 20.007 < 20.0071
+        $this->assertSame($first['prev'], $again['prev'], 'the keyframe asked back rounded is still the same keyframe');
+        $this->assertSame($first['ss'], $again['ss']);
+    }
+
     public function testJustBeforeAKeyframeStaysOnThePreviousOne(): void
     {
         $i = remux_parse_start_info($this->mkv(0.0), 19.99);

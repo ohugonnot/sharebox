@@ -184,6 +184,21 @@ class RemuxSyncFfmpegTest extends TestCase
         }
     }
 
+    /** Keyframes at 0 and 50 s only: at t = 50.5 the first window (from the keyframe before t - 1 s, that is 0 s) stops
+     * at 13 s, the keyframe at 50 s is not in it. Only widening the window finds it; without it the stream would start at 0. */
+    public function testKeyframeFarAfterTheKeyframeBeforeTMinusOneIsFound(): void
+    {
+        $f = self::$work . '/very_long_gop.mkv';
+        self::sh('ffmpeg -nostdin -v error -y -f lavfi -i testsrc2=s=160x90:r=25:d=60 -c:v libx264 -preset ultrafast -crf 40 -pix_fmt yuv420p -bf 2 -g 5000 -keyint_min 5000 -sc_threshold 0 -threads 1 -force_key_frames 0,50 ' . escapeshellarg($f));
+        if (!is_file($f)) $this->markTestSkipped('fixture not built');
+        foreach ([50.0, 50.5, 55.0] as $t) {
+            $i = remux_start_info($f, $t);
+            $this->assertNotNull($i, "t=$t");
+            $this->assertEqualsWithDelta(50.0, $i['prev'], 0.01, "t=$t: the keyframe at 50 s, not the one at 0 s");
+        }
+        $this->assertEqualsWithDelta(0.0, remux_start_info($f, 49.0)['prev'], 0.01);
+    }
+
     /** The start lookup has a global budget (several ffprobe of 5 s under one probe slot used to hold it for 20 s). */
     public function testStartLookupStopsAtItsGlobalDeadline(): void
     {

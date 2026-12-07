@@ -15,7 +15,6 @@ const UHD_KILL_GRACE          = 3;              // attente de la mort du flux re
 const SUBTITLE_EXTRACT_TIMEOUT = 120;           // ffmpeg subtitle extraction timeout (seconds)
 const SUBTITLE_TRACK_MAX      = 99;             // max subtitle track index (anti-DoS)
 const REMUX_LOOKUP_BUDGET = 4.0;               // whole remux start lookup (all its ffprobe), seconds; the player gives up at 4 s too
-const KEYFRAME_LOOKUP_TIMEOUT = 5;              // ffprobe keyframe PTS lookup timeout (seconds)
 const STREAM_SLOT_TIMEOUT     = 15;             // max wait for a stream slot (seconds)
 const VMTOUCH_SIZE_LIMIT      = 2 * 1024 * 1024 * 1024; // page-cache warm only files < 2 GB
 const LOG_ROTATION_SIZE       = 5 * 1024 * 1024;        // rotate stream.log at 5 MB
@@ -1398,14 +1397,26 @@ function remux_parse_start_info(array $j, float $t): ?array {
  * @return array{prev:float,next:?float,delay:float,ss:float,offsetPrev:float,offsetNext:?float,startTime:float}|null
  */
 function remux_start_info(string $path, float $t, bool $wantNext = false, float $budget = REMUX_LOOKUP_BUDGET): ?array {
+    return remux_start_lookup($path, $t, $wantNext, $budget)['info'];
+}
+
+/**
+ * remux_start_info() with the reason of an unknown: `failed` = ffprobe did not answer (error, timeout, budget spent:
+ * worth asking again), not failed = ffprobe answered and the file has no usable keyframe there (AVI without pts...:
+ * the answer will not change, it can be cached).
+ * @return array{info:?array{prev:float,next:?float,delay:float,ss:float,offsetPrev:float,offsetNext:?float,startTime:float},failed:bool}
+ */
+function remux_start_lookup(string $path, float $t, bool $wantNext = false, float $budget = REMUX_LOOKUP_BUDGET): array {
     if ($t < 0) $t = 0.0;
     $deadline = microtime(true) + $budget;
+    $failed = ['info' => null, 'failed' => true];
+    $answered = static fn(?array $info): array => ['info' => $info, 'failed' => false];
     // ffprobe lists packets from the keyframe at or before the seek target, over 13 s. We aim 1 s early so that a
-    // start_time of a few ms cannot push the wanted keyframe out of the window.
+    // start_time of a few ms cannot push the wanted keyframe out of the window. Each call gets what is left of the budget.
     $run = static function (float $abs, int $win = 13) use ($path, $deadline): ?array {
         $left = $deadline - microtime(true);
-        if ($left <= 0.05) return null;
-        $cmd = 'timeout ' . sprintf('%.1f', min((float)KEYFRAME_LOOKUP_TIMEOUT, $left)) . ' ionice -c 2 -n 0 nice -n 5 ffprobe -v error -select_streams v:0 -read_intervals '
+        if ($left <= 0.05) return null; // `timeout 0` would mean no timeout at all
+        $cmd = 'timeout ' . sprintf('%.1f', $left) . ' ionice -c 2 -n 0 nice -n 5 ffprobe -v error -select_streams v:0 -read_intervals '
             . escapeshellarg(sprintf('%.3f%%+%d', max(0.0, $abs), $win))
             . ' -show_entries ' . escapeshellarg('format=start_time,format_name:stream=has_b_frames,avg_frame_rate:packet=pts_time,dts_time,flags')
             . ' -of json ' . escapeshellarg($path) . ' 2>/dev/null';
@@ -1414,12 +1425,12 @@ function remux_start_info(string $path, float $t, bool $wantNext = false, float 
         return is_array($j) ? $j : null;
     };
     $j = $run($t - 1.0);
-    if ($j === null) return null;
+    if ($j === null) return $failed;
     $start = (float)($j['format']['start_time'] ?? 0);
     // A start_time of seconds (+5 s, +600 s files): the first call aimed at the wrong place, aim again.
     if (abs($start) >= 1.0) {
         $j = $run($t + $start - 1.0);
-        if ($j === null) return null;
+        if ($j === null) return $failed;
     }
     // A GOP longer than the window (20 s GOPs exist): the listed packets stop before t, so the last keyframe seen is
     // not the one before t. Widen the window to reach t, bounded; still short = unknown (the caller transcodes).
@@ -1431,11 +1442,11 @@ function remux_start_info(string $path, float $t, bool $wantNext = false, float 
     $info = remux_parse_start_info($j, $t);
     if ($info !== null && $info['next'] === null && $reach($j) < $t + $start - 0.05) {
         $win = (int)ceil($t - $info['prev']) + 14;
-        if ($win > 130) return null;
+        if ($win > 130) return $answered(null);
         $j = $run($t - 1.0 + ($start >= 1.0 || $start <= -1.0 ? $start : 0.0), $win);
-        if ($j === null) return null;
+        if ($j === null) return $failed;
         $info = remux_parse_start_info($j, $t);
-        if ($info !== null && $info['next'] === null && $reach($j) < $t + $start - 0.05) return null;
+        if ($info !== null && $info['next'] === null && $reach($j) < $t + $start - 0.05) return $answered(null);
     }
     if ($info !== null && $wantNext && $info['next'] === null) {
         // The window started on the previous GOP: aim at the keyframe itself to get a full window after it.
@@ -1444,7 +1455,7 @@ function remux_start_info(string $path, float $t, bool $wantNext = false, float 
         $i2 = $j2 === null ? null : remux_parse_start_info($j2, $info['prev']);
         if ($i2 !== null && $i2['prev'] === $info['prev']) $info = $i2;
     }
-    return $info;
+    return $answered($info);
 }
 
 /**

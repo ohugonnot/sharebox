@@ -21,14 +21,14 @@ class RemuxHttpTest extends TestCase
         return (string)shell_exec($cmd . ' 2>/dev/null');
     }
 
-    private static function startServer(string $key, ?string $mode, string $pathPrefix = ''): void
+    private static function startServer(string $key, ?string $mode, string $pathPrefix = '', ?string $workKey = null): void
     {
         $probe = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
         if ($probe === false) self::markTestSkipped('Cannot allocate a local port');
         $port = (int)explode(':', stream_socket_get_name($probe, false))[1];
         fclose($probe);
-        $work = self::$work . '/work-' . $key;
-        mkdir($work, 0755, true);
+        $work = self::$work . '/work-' . ($workKey ?? $key);
+        if (!is_dir($work)) mkdir($work, 0755, true);
         $env = ['PATH' => $pathPrefix . getenv('PATH'), 'SBR_ROOT' => realpath(__DIR__ . '/..'), 'SBR_WORK' => $work, 'SBR_SYN' => self::$syn, 'HOME' => self::$work];
         if ($mode !== null) $env['SBR_REMUX_MODE'] = $mode;
         $cmd = sprintf('exec %s -d display_errors=0 -S 127.0.0.1:%d %s', escapeshellarg(PHP_BINARY), $port, escapeshellarg(realpath(__DIR__ . '/../tools/remux-recette/router.php')));
@@ -70,6 +70,9 @@ class RemuxHttpTest extends TestCase
         file_put_contents(self::$work . '/flakybin/ffprobe', "#!/bin/sh\nif [ -e " . escapeshellarg(self::$work . '/flaky.flag') . " ]; then case \"\$*\" in *read_intervals*) exit 1;; esac; fi\nexec " . escapeshellarg($realProbe) . " \"\$@\"\n");
         chmod(self::$work . '/flakybin/ffprobe', 0755);
         self::startServer('flaky', 'on', self::$work . '/flakybin:');
+        self::startServer('offthenon', 'on', '', 'off');   // same database as 'off', mode switched on afterwards
+        // H.264 in AVI: ffprobe answers, without any usable keyframe time (pts N/A)
+        self::sh('ffmpeg -nostdin -v error -y -i ' . escapeshellarg(self::$syn . '/film.mkv') . ' -c:v libx264 -preset ultrafast -bf 0 -an ' . escapeshellarg(self::$syn . '/old.avi'));
     }
 
     public static function tearDownAfterClass(): void
@@ -194,22 +197,59 @@ class RemuxHttpTest extends TestCase
         $this->assertIsNumeric($on['videoDelay']);
     }
 
+    private function cacheRows(string $server): int
+    {
+        $db = new PDO('sqlite:' . self::$servers[$server]['work'] . '/share.db');
+        return (int)$db->query('SELECT count(*) FROM probe_cache')->fetchColumn();
+    }
+
     public function testATransientStartLookupFailureIsNotCachedForTheFile(): void
     {
         touch(self::$work . '/flaky.flag');
         $a = $this->json('flaky', 'p=film.mkv&probe=1');
         $this->assertNull($a['videoDelay'], 'the lookup failed: unknown');
+        $this->assertSame(0, $this->cacheRows('flaky'), 'a failed lookup is not written to the probe cache');
         unlink(self::$work . '/flaky.flag');
         $b = $this->json('flaky', 'p=film.mkv&probe=1');
-        $this->assertIsNumeric($b['videoDelay'], 'the failure must not stay in the probe cache until the file changes');
+        $this->assertIsNumeric($b['videoDelay'], 'asked again, answered');
+        $this->assertSame(1, $this->cacheRows('flaky'));
     }
 
-    public function testNonFiniteStartIsBoundedBeforeItReachesAnyCommand(): void
+    public function testAnEntryCachedWhileTheModeWasOffIsCompletedWhenTheModeIsSwitchedOn(): void
     {
-        [$code] = $this->get('on', 'p=film.mkv&stream=remux&audio=0&start=1e999', 4096, 15);
-        $this->assertContains($code, [200, 503], 'bounded to a day: answered (last keyframe) or unknown, never a command line with INF');
+        $off = $this->json('off', 'p=film.mkv&probe=1');
+        $this->assertNull($off['videoDelay']);
+        $this->assertSame(1, $this->cacheRows('off'), 'the off answer is cached');
+        $on = $this->json('offthenon', 'p=film.mkv&probe=1');
+        $this->assertIsNumeric($on['videoDelay'], 'same database, mode on: the start lookup is done, the stale entry is not served');
+    }
+
+    public function testAFileWithNoUsableKeyframeIsCachedAsSuchAndNotProbedAgain(): void
+    {
+        $a = $this->json('on', 'p=old.avi&probe=1');
+        $this->assertSame('h264', $a['videoCodec']);
+        $this->assertNull($a['videoDelay'], 'AVI: no keyframe time, the player transcodes');
+        $this->assertSame('none', $a['startLookup'], 'ffprobe answered: marked, not a failure');
+        $this->json('on', 'p=old.avi&probe=1');
+        $log = (string)@file_get_contents(self::$servers['on']['work'] . '/stream.log');
+        $this->assertSame(1, preg_match_all('/PROBE ffprobe \| old\.avi/', $log), 'probed once');
+        $this->assertSame(1, preg_match_all('/PROBE cache-hit \| old\.avi/', $log), 'then served from the cache');
+    }
+
+    public function testNonFiniteStartIsTakenAsNoStartAndHugeOneIsBounded(): void
+    {
+        // 1e999 is INF for PHP: no start at all (the stream begins at the beginning), never INF in a command line.
+        [$code, $body] = $this->get('on', 'p=film.mkv&stream=remux&audio=0&start=1e999', 0, 30);
+        $this->assertSame(200, $code);
+        $f = self::$work . '/inf.mp4';
+        file_put_contents($f, $body);
+        $info = json_decode(self::sh('ffprobe -v error -show_entries format=duration -of json ' . escapeshellarg($f)), true);
+        $this->assertEqualsWithDelta(20.0, (float)$info['format']['duration'], 0.5, 'whole file: started at 0');
+        // a huge but finite one is bounded to a day before it reaches ffprobe
+        $this->get('on', 'p=film.mkv&stream=remux&audio=0&start=99999999', 4096, 15);
         $log = (string)@file_get_contents(self::$servers['on']['work'] . '/stream.log');
         $this->assertStringNotContainsString('INF', $log);
+        $this->assertStringContainsString('start=86400', $log);
     }
 
     // ── mode switch ──
