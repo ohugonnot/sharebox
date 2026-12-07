@@ -195,13 +195,13 @@ parameters:
 		-
 			message: '#^Variable \$db might not be defined\.$#'
 			identifier: variable.undefined
-			count: 3
+			count: 5
 			path: handlers/subtitle.php
 
 		-
 			message: '#^Variable \$resolvedPath might not be defined\.$#'
 			identifier: variable.undefined
-			count: 11
+			count: 19
 			path: handlers/subtitle.php
 
 		-

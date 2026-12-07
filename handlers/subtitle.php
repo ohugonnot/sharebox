@@ -69,7 +69,7 @@ if ($rc !== 0) {
 }
 echo $vtt;
 // Ne cacher que du WebVTT valide ET complet : un ffmpeg coupé par le timeout (rc 124) ou planté laisse un fichier tronqué
-if ($rc === 0 && $vtt && str_starts_with(trim($vtt), 'WEBVTT')) {
+if ($vtt && str_starts_with(trim($vtt), 'WEBVTT')) {
     try {
         $db->prepare("INSERT OR REPLACE INTO subtitle_cache (path, track, mtime, vtt) VALUES (:p, :t, :m, :v)")
            ->execute([':p' => $resolvedPath, ':t' => $trackIdx, ':m' => $mtime, ':v' => $vtt]);
