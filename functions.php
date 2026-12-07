@@ -1419,7 +1419,8 @@ function remux_parse_start_info(array $j, float $t, ?string &$refusal = null): ?
         // Declared depth (or none needed): the delay stays what it was, but a cadence that does not match the packets or a depth
         // above the declared one make it wrong (1080i announced 50 i/s with 25 i/s packets, SPS that lies): unknown, transcode.
         $why = remux_reorder_refusal($j['packets'] ?? [], $hasB, $fn, $fd, 0, 0, false);
-        if ($why !== null) { $refusal = $why; return null; }
+        // D = 0 (Lastman BTFX: 50/1 announced, packets every 40 ms, no B-frame): pts = dts, the cadence changes nothing to the delay.
+        if ($why !== null && !($why === 'cadence' && $hasB === 0)) { $refusal = $why; return null; }
     }
     $tabs = $t + $start + 0.001;
     $prev = $next = null; // [pts, dts|null]

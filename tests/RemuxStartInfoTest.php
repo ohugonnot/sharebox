@@ -320,6 +320,18 @@ class RemuxStartInfoTest extends TestCase
         $this->assertSame('cadence', $why);
     }
 
+    public function testNoReorderingMeansTheAnnouncedCadenceDoesNotMatter(): void
+    {
+        // Lastman S01 BTFX: D = 0 (no B-frame), header says 50/1, packets every 40 ms. The delay is 0 whatever the cadence:
+        // refusing it would send a file that remuxes perfectly to the transcoder.
+        $j = $this->nobr(0, 25, 1, '1/1000', 300, 20.0, 'matroska,webm', 'bf3');
+        $j['streams'][0]['avg_frame_rate'] = '50/1';
+        foreach ($j['packets'] as $k => $p) { $j['packets'][$k]['pts_time'] = $p['dts_time'] ?? $p['pts_time']; }
+        $i = remux_parse_start_info($j, 5.0, $why);
+        $this->assertNotNull($i, (string)$why);
+        $this->assertSame(0.0, $i['delay']);
+    }
+
     public function testDepthAboveTheDeclaredOneIsRefusedWhateverTheDeclaredValue(): void
     {
         // the SPS says D = 4 (or less) and the packets need 6: the delay would be short
