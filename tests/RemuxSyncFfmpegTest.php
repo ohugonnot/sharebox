@@ -168,6 +168,31 @@ class RemuxSyncFfmpegTest extends TestCase
         $this->assertEqualsWithDelta(40.0, $i['prev'], 0.01);
     }
 
+    /** Keyframes at 0 / 20 / 21 / 41 s: a 20 s GOP with a 1 s one after it. From 25 s to 34 s the next keyframe (41 s) is
+     * beyond the 13 s probe window: it used to stay unknown, and a +10 s then went back to 21 s. */
+    public function testLongGopStillAnnouncesTheNextKeyframe(): void
+    {
+        $f = self::$work . '/long_gop_next.mkv';
+        self::sh('ffmpeg -nostdin -v error -y -f lavfi -i testsrc2=s=160x90:r=25:d=70 -c:v libx264 -preset ultrafast -crf 40 -pix_fmt yuv420p -bf 2 -g 5000 -keyint_min 5000 -sc_threshold 0 -threads 1 -force_key_frames 0,20,21,41 ' . escapeshellarg($f));
+        if (!is_file($f)) $this->markTestSkipped('fixture not built');
+        foreach ([25.0, 30.0, 31.0, 34.0, 40.0] as $t) {
+            $i = remux_start_info($f, $t, true);
+            $this->assertNotNull($i, "t=$t");
+            $this->assertEqualsWithDelta(21.0, $i['prev'], 0.01, "t=$t");
+            $this->assertNotNull($i['next'], "t=$t: the next keyframe (41 s) must be known, a forward jump would go back to 21 s otherwise");
+            $this->assertEqualsWithDelta(41.0, $i['next'], 0.01, "t=$t");
+        }
+    }
+
+    /** The start lookup has a global budget (several ffprobe of 5 s under one probe slot used to hold it for 20 s). */
+    public function testStartLookupStopsAtItsGlobalDeadline(): void
+    {
+        $fx = self::$fx['mkv_b'] ?? null;
+        if ($fx === null) $this->markTestSkipped('fixture not built');
+        $this->assertNotNull(remux_start_info($fx['path'], 7.0, true));
+        $this->assertNull(remux_start_info($fx['path'], 7.0, true, 0.0), 'no time left: unknown, never a guess');
+    }
+
     /** The transcode path starts at T for real (decoded, exact seek): its offset stays T, which is why the player
      * only applies a keyframe offset to remux. This proves it so nobody "fixes" transcoding by accident. */
     public function testTranscodeStartsAtTNotAtAKeyframe(): void

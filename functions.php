@@ -14,6 +14,7 @@ const PROBE_WAIT              = 2;              // attente max d'un slot de sond
 const UHD_KILL_GRACE          = 3;              // attente de la mort du flux repris (seconds)
 const SUBTITLE_EXTRACT_TIMEOUT = 120;           // ffmpeg subtitle extraction timeout (seconds)
 const SUBTITLE_TRACK_MAX      = 99;             // max subtitle track index (anti-DoS)
+const REMUX_LOOKUP_BUDGET = 4.0;               // whole remux start lookup (all its ffprobe), seconds; the player gives up at 4 s too
 const KEYFRAME_LOOKUP_TIMEOUT = 5;              // ffprobe keyframe PTS lookup timeout (seconds)
 const STREAM_SLOT_TIMEOUT     = 15;             // max wait for a stream slot (seconds)
 const VMTOUCH_SIZE_LIMIT      = 2 * 1024 * 1024 * 1024; // page-cache warm only files < 2 GB
@@ -1393,14 +1394,18 @@ function remux_parse_start_info(array $j, float $t): ?array {
  * and the content time at stream time 0 (the player's S.offset). One bounded ffprobe; the caller holds a probe slot.
  * null = unknown: the caller must not guess (transcode instead). Idempotent: remux_start_info(prev) returns prev.
  * $wantNext: also look for the next keyframe (one more ffprobe when it is not in the first window).
+ * $budget: seconds for the whole lookup (several ffprobe may follow each other under one probe slot); once spent, unknown.
  * @return array{prev:float,next:?float,delay:float,ss:float,offsetPrev:float,offsetNext:?float,startTime:float}|null
  */
-function remux_start_info(string $path, float $t, bool $wantNext = false): ?array {
+function remux_start_info(string $path, float $t, bool $wantNext = false, float $budget = REMUX_LOOKUP_BUDGET): ?array {
     if ($t < 0) $t = 0.0;
+    $deadline = microtime(true) + $budget;
     // ffprobe lists packets from the keyframe at or before the seek target, over 13 s. We aim 1 s early so that a
     // start_time of a few ms cannot push the wanted keyframe out of the window.
-    $run = static function (float $abs, int $win = 13) use ($path): ?array {
-        $cmd = 'timeout ' . KEYFRAME_LOOKUP_TIMEOUT . ' ionice -c 2 -n 0 nice -n 5 ffprobe -v error -select_streams v:0 -read_intervals '
+    $run = static function (float $abs, int $win = 13) use ($path, $deadline): ?array {
+        $left = $deadline - microtime(true);
+        if ($left <= 0.05) return null;
+        $cmd = 'timeout ' . sprintf('%.1f', min((float)KEYFRAME_LOOKUP_TIMEOUT, $left)) . ' ionice -c 2 -n 0 nice -n 5 ffprobe -v error -select_streams v:0 -read_intervals '
             . escapeshellarg(sprintf('%.3f%%+%d', max(0.0, $abs), $win))
             . ' -show_entries ' . escapeshellarg('format=start_time,format_name:stream=has_b_frames,avg_frame_rate:packet=pts_time,dts_time,flags')
             . ' -of json ' . escapeshellarg($path) . ' 2>/dev/null';
@@ -1434,7 +1439,8 @@ function remux_start_info(string $path, float $t, bool $wantNext = false): ?arra
     }
     if ($info !== null && $wantNext && $info['next'] === null) {
         // The window started on the previous GOP: aim at the keyframe itself to get a full window after it.
-        $j2 = $run($info['prev'] + $start + 0.01);
+        // The next keyframe can be a whole long GOP away (20 s GOPs exist), as far as the widened window of above.
+        $j2 = $run($info['prev'] + $start + 0.01, 45);
         $i2 = $j2 === null ? null : remux_parse_start_info($j2, $info['prev']);
         if ($i2 !== null && $i2['prev'] === $info['prev']) $info = $i2;
     }

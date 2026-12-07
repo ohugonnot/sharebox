@@ -306,7 +306,7 @@ if (is_file($resolvedPath)) {
     $audioMap = ' -map 0:v:0 -map 0:a:' . $audioTrack;
 
     // Seek coarse-only (keyframe seek avant -i). Imprécision max : ~2s sur x265 UHD.
-    $startSec = isset($_GET['start']) ? max(0, (float)$_GET['start']) : 0;
+    $startSec = isset($_GET['start']) && is_finite((float)$_GET['start']) ? min(86400.0, max(0.0, (float)$_GET['start'])) : 0;
     $seekArgBefore = $startSec > 0 ? ' -ss ' . escapeshellarg(sprintf('%.3f', $startSec)) : '';
 
     // Mode remux : repackage MKV→MP4 sans ré-encoder la vidéo (quasi zéro CPU)

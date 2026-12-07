@@ -64,6 +64,12 @@ class RemuxHttpTest extends TestCase
         self::startServer('optin', 'optin');
         self::startServer('on', 'on');
         self::startServer('fake', 'on', self::$work . '/fakebin:');
+        // A flaky ffprobe: the keyframe window query fails while the flag file exists, everything else is the real one.
+        mkdir(self::$work . '/flakybin', 0755, true);
+        $realProbe = trim(self::sh('command -v ffprobe'));
+        file_put_contents(self::$work . '/flakybin/ffprobe', "#!/bin/sh\nif [ -e " . escapeshellarg(self::$work . '/flaky.flag') . " ]; then case \"\$*\" in *read_intervals*) exit 1;; esac; fi\nexec " . escapeshellarg($realProbe) . " \"\$@\"\n");
+        chmod(self::$work . '/flakybin/ffprobe', 0755);
+        self::startServer('flaky', 'on', self::$work . '/flakybin:');
     }
 
     public static function tearDownAfterClass(): void
@@ -167,6 +173,43 @@ class RemuxHttpTest extends TestCase
         } finally {
             foreach ($held as $fp) { flock($fp, LOCK_UN); fclose($fp); }
         }
+    }
+
+    public function testKeyframeIsDisabledWhenTheModeIsOff(): void
+    {
+        foreach (['p=film.mkv&keyframe=7.3&mode=remux', 'p=film.mkv&keyframe=7.3'] as $qs) {
+            $j = $this->json('off', $qs);
+            $this->assertFalse($j['ok']);
+            $this->assertSame('disabled', $j['reason']);
+        }
+        $log = (string)@file_get_contents(self::$servers['off']['work'] . '/stream.log');
+        $this->assertStringNotContainsString('KEYFRAME lookup', $log, 'off must not even run ffprobe');
+    }
+
+    public function testProbeRunsTheStartLookupOnlyWhenRemuxIsSwitchedOn(): void
+    {
+        $off = $this->json('off', 'p=film.mkv&probe=1');
+        $this->assertNull($off['videoDelay'], 'mode off: no extra ffprobe, no start info');
+        $on = $this->json('optin', 'p=film.mkv&probe=1');
+        $this->assertIsNumeric($on['videoDelay']);
+    }
+
+    public function testATransientStartLookupFailureIsNotCachedForTheFile(): void
+    {
+        touch(self::$work . '/flaky.flag');
+        $a = $this->json('flaky', 'p=film.mkv&probe=1');
+        $this->assertNull($a['videoDelay'], 'the lookup failed: unknown');
+        unlink(self::$work . '/flaky.flag');
+        $b = $this->json('flaky', 'p=film.mkv&probe=1');
+        $this->assertIsNumeric($b['videoDelay'], 'the failure must not stay in the probe cache until the file changes');
+    }
+
+    public function testNonFiniteStartIsBoundedBeforeItReachesAnyCommand(): void
+    {
+        [$code] = $this->get('on', 'p=film.mkv&stream=remux&audio=0&start=1e999', 4096, 15);
+        $this->assertContains($code, [200, 503], 'bounded to a day: answered (last keyframe) or unknown, never a command line with INF');
+        $log = (string)@file_get_contents(self::$servers['on']['work'] . '/stream.log');
+        $this->assertStringNotContainsString('INF', $log);
     }
 
     // ── mode switch ──

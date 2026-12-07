@@ -6,6 +6,11 @@
 // value passed off as the answer. All times are player time (pts - format start_time).
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
+if (remux_mode() === 'off') {
+    // Nothing to look up when the remux is switched off: no ffprobe, no slot (a share token can reach this endpoint).
+    echo json_encode(['ok' => false, 'reason' => 'disabled']);
+    exit;
+}
 $seekSec = min(86400.0, max(0.0, (float)($_GET['keyframe'] ?? 0)));
 $kfInfo = null;
 $kfReason = 'busy';
