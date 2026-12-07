@@ -223,11 +223,11 @@ class RemuxStartInfoTest extends TestCase
 
     public function testDelayIsRoundedUpToTheMillisecond(): void
     {
-        // 23.976 i/s, D = 15: 626 ticks - 458 = 168 ms exactly. Same file at 90 kHz: 56306 - 41214 ticks = 167.7 ms -> 168.
+        // 23.976 i/s, D = 15 at 90 kHz: 56306 - 41291 = 15015 ticks = 166.83 ms, rounded up to 167 (1/1000 gives 168 by tick rounding).
         $i = remux_parse_start_info($this->nobr(15, 24000, 1001, '1/90000'), 5.0, $why);
         $this->assertNotNull($i, (string)$why);
-        $this->assertSame(0.168, $i['delay']);
-        $this->assertGreaterThanOrEqual((15 * 1001 / 24000) - (11 * 1001 / 24000) - 1e-9, $i['delay'], 'never below the real delay');
+        $this->assertSame(0.167, $i['delay']);
+        $this->assertGreaterThanOrEqual(4 * 1001 / 24000 - 1e-9, $i['delay'], 'never below the real delay');
     }
 
     /** @return array<string, array{int,string,int,int}> D, format, expected shift... */
@@ -244,8 +244,11 @@ class RemuxStartInfoTest extends TestCase
         $this->assertNotNull($i, (string)$why);
         $this->assertSame('none', $i['reorder']);
         $this->assertSame(0, $i['dtsShift']);
-        // the delay is what the code computed before: the key packet has no dts, so D frames
-        $this->assertSame(round($D / 24, 4), $i['delay']);
+        // the delay is what the code computed before: pts - dts of the keyframe packet
+        $key = null;
+        foreach ($j['packets'] as $p) if (str_contains($p['flags'], 'K') && abs((float)$p['pts_time'] - 20.0 - $i['prev']) < 0.0006) $key = $p;
+        $this->assertNotNull($key);
+        $this->assertSame(round(max(0.0, (float)$key['pts_time'] - (float)($key['dts_time'] ?? (float)$key['pts_time'] - $D / 24)), 4), $i['delay']);
     }
 
     public function testTheSameFileGivesTheSameDelayWhateverTheWindow(): void
