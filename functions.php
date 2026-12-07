@@ -1337,11 +1337,11 @@ function remux_seek_margin(string $formatName, int $hasBFrames): float {
  * $shift ticks; it holds if no packet's pts falls below the shifted dts the demuxer will invent for it (the sorted pts,
  * delayed by D packets), which is what the checks below prove on the probed window.
  * @param list<array<string,mixed>> $packets in decode order
- * @return string|null reason code: fps | cadence | window | timebase | depth | sim
+ * @return string|null reason code: cadence | window | timebase | depth | sim (fps and timebase are checked by remux_parse_start_info())
  */
 function remux_reorder_refusal(array $packets, int $D, int $fn, int $fd, int $tickRate, int $shift): ?string {
-    $fps = $fd > 0 && $fn > 0 ? $fn / $fd : 0.0;
-    if ($fps < 10.0 || $fps > 120.0) return 'fps';
+    $fps = $fd > 0 && $fn > 0 ? $fn / $fd : 0.0;   // the caller has refused an absent or out-of-range cadence already
+    if ($fps <= 0.0) return 'fps';
     if ($tickRate <= 0) return 'timebase';
     $pts = [];
     foreach ($packets as $p) {
