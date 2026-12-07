@@ -174,7 +174,7 @@ class TelemetryTest extends TestCase
     public function testPlayerJsEmitsStartOnStream(): void
     {
         $source = file_get_contents(__DIR__ . '/../player.js');
-        preg_match('/function startStream\(resumeAt\)\s*\{(.*?)\n    \}/s', $source, $m);
+        preg_match('/function startStream\(resumeAt(?:, opts)?\)\s*\{(.*?)\n    \}/s', $source, $m);
         $this->assertNotEmpty($m, 'startStream doit exister');
         $this->assertStringContainsString(
             "sendTelemetry('start'",
@@ -199,7 +199,7 @@ class TelemetryTest extends TestCase
     {
         $source = file_get_contents(__DIR__ . '/../player.js');
         // Le stall watchdog doit émettre une telemetry quand il déclenche
-        preg_match('/S\.stallTimer = setTimeout.*?startStream\(realTime\(\)\);/s', $source, $m);
+        preg_match('/S\.stallTimer = setTimeout.*?startStream\((?:realTime|playPos)\(\)\);/s', $source, $m);
         $this->assertNotEmpty($m, 'Le stall watchdog doit exister');
         $this->assertStringContainsString(
             "sendTelemetry('stall'",
@@ -212,7 +212,7 @@ class TelemetryTest extends TestCase
     {
         $source = file_get_contents(__DIR__ . '/../player.js');
         // Le bloc cascade dans onFail doit emit mode_cascade
-        preg_match('/cascade.*?transcode.*?startStream\(pos\);/s', $source, $m);
+        preg_match('/cascade.*?from: fromMode.*?startStream\(pos\);/s', $source, $m);
         $this->assertNotEmpty($m, 'Le bloc cascade doit exister dans onFail');
         $this->assertStringContainsString(
             "sendTelemetry('mode_cascade'",
@@ -231,7 +231,7 @@ class TelemetryTest extends TestCase
             'player.js doit avoir un flag firstPlayingEmitted pour éviter de spammer'
         );
         // Doit être reset à chaque startStream (nouveau stream = nouvelle mesure)
-        preg_match('/function startStream\(resumeAt\)\s*\{(.*?)\n    \}/s', $source, $m);
+        preg_match('/function startStream\(resumeAt(?:, opts)?\)\s*\{(.*?)\n    \}/s', $source, $m);
         $this->assertNotEmpty($m);
         $this->assertStringContainsString(
             'firstPlayingEmitted = false',
