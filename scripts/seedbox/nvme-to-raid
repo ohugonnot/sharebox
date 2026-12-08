@@ -69,7 +69,7 @@ def detect_backend():
             return 'qbt'
     except Exception:
         pass
-    sock = os.environ.get('RTORRENT_SOCK', '/var/run/rtorrent/ropixv2.sock')
+    sock = os.environ.get('RTORRENT_SOCK', '/var/run/rtorrent/seedbox.sock')
     if os.path.exists(sock):
         return 'rt'
     return 'qbt'
@@ -363,7 +363,7 @@ def main():
     MIN_HISTORY_H      = int(conf['SPEED_MIN_HISTORY_H'])
     STATE_FILE         = conf['NVME_SPEED_STATE']
     QB_URL             = conf.get('QBITTORRENT_URL', 'http://127.0.0.1:8181')
-    QB_USER            = conf.get('QBITTORRENT_USER', 'ropixv2')
+    QB_USER            = conf.get('QBITTORRENT_USER', 'seedbox')
     QB_PASS            = conf.get('QBITTORRENT_PASS', '')
 
     backend = detect_backend()

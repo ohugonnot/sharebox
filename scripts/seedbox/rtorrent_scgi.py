@@ -7,7 +7,7 @@ import os
 import socket
 import xml.etree.ElementTree as ET
 
-SCGI_SOCKET = os.environ.get('RTORRENT_SOCK', '/var/run/rtorrent/ropixv2.sock')
+SCGI_SOCKET = os.environ.get('RTORRENT_SOCK', '/var/run/rtorrent/seedbox.sock')
 
 def scgi_call(xml_body: str) -> str:
     body = xml_body.encode('utf-8')

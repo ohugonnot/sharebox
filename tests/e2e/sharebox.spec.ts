@@ -1,11 +1,12 @@
 /**
- * Playwright E2E tests — ShareBox (https://anime-sanctuary.net/share/)
+ * Playwright E2E tests — ShareBox, run against a real install (SHAREBOX_TEST_URL)
  *
  * Prerequisites:
- *   SHAREBOX_TEST_USER=folken
+ *   SHAREBOX_TEST_USER=<user>   (default admin; their folder has the same name)
  *   SHAREBOX_TEST_PASS=<password>
  *
- * Run: SHAREBOX_TEST_USER=folken SHAREBOX_TEST_PASS=xxx npx playwright test
+ * Run: SHAREBOX_TEST_URL=https://<host> SHAREBOX_TEST_USER=<user> SHAREBOX_TEST_PASS=xxx npx playwright test
+ *   SHAREBOX_TEST_ADMIN=0 skips the admin-only checks
  *
  * Notes:
  * - /share/ is behind Apache Digest auth (realm "gods").
@@ -16,6 +17,8 @@
  */
 
 import { test, expect, request as playwrightRequest } from '@playwright/test';
+
+const TEST_USER = process.env.SHAREBOX_TEST_USER || 'admin';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -60,15 +63,15 @@ test.describe('Authentication passthrough', () => {
     await page.goto('/share/');
 
     // The header span contains the username returned by get_current_user_name()
-    const user = process.env.SHAREBOX_TEST_USER || 'folken';
+    const user = TEST_USER;
     await expect(page.locator('.app-header')).toContainText(user);
   });
 
-  test('admin user (folken) sees Admin link in header', async ({ page }) => {
-    // This test is only meaningful when running as folken
+  test('admin user sees Admin link in header', async ({ page }) => {
+    // This test is only meaningful when running as an admin
     test.skip(
-      (process.env.SHAREBOX_TEST_USER || 'folken') !== 'folken',
-      'Admin link only visible for folken'
+      process.env.SHAREBOX_TEST_ADMIN === '0',
+      'Admin link only visible for an admin'
     );
 
     await page.goto('/share/');
@@ -135,13 +138,13 @@ test.describe('File browsing', () => {
     expect(crumb).toContain(folderText);
   });
 
-  test('deep-link ?open=folken navigates directly into that folder', async ({ page }) => {
-    await page.goto('/share/?open=folken');
+  test('deep-link ?open=<user> navigates directly into that folder', async ({ page }) => {
+    await page.goto(`/share/?open=${TEST_USER}`);
     await waitForFileList(page);
 
-    // Breadcrumb must show "folken" as the current segment
+    // Breadcrumb must show the user folder as the current segment
     const crumb = await breadcrumbText(page);
-    expect(crumb).toContain('folken');
+    expect(crumb).toContain(TEST_USER);
 
     // The ".." back entry should be present (we are inside a subfolder)
     const upEntry = page.locator('#file-list .file-name.is-folder').filter({ hasText: '..' });
@@ -149,9 +152,9 @@ test.describe('File browsing', () => {
   });
 
   test('deep-link to nested path works', async ({ page }) => {
-    // Navigate two levels deep — folken/torrents is a common path on this seedbox
-    // Use ?open=folken first to discover an actual subfolder, then navigate deeper.
-    await page.goto('/share/?open=folken');
+    // Navigate two levels deep
+    // Use ?open=<user> first to discover an actual subfolder, then navigate deeper.
+    await page.goto(`/share/?open=${TEST_USER}`);
     await waitForFileList(page);
 
     // Get subfolders excluding ".."
@@ -191,12 +194,12 @@ test.describe('File browsing', () => {
     );
 
     const crumb = await breadcrumbText(page);
-    expect(crumb).toContain('folken');
+    expect(crumb).toContain(TEST_USER);
     expect(crumb).toContain(subName);
   });
 
   test('clicking breadcrumb root link returns to root', async ({ page }) => {
-    await page.goto('/share/?open=folken');
+    await page.goto(`/share/?open=${TEST_USER}`);
     await waitForFileList(page);
 
     // Click the "Fichiers" root link in the breadcrumb
@@ -294,7 +297,7 @@ test.describe('Link sharing', () => {
       const resp = await fetch('/share/ctrl.php?cmd=create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: 'folken', csrf_token: csrf }),
+        body: JSON.stringify({ path: TEST_USER, csrf_token: csrf }),
       });
       return { status: resp.status, body: await resp.json() };
     });
@@ -316,7 +319,7 @@ test.describe('Link sharing', () => {
       const resp = await fetch('/share/ctrl.php?cmd=create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: 'folken', csrf_token: csrf }),
+        body: JSON.stringify({ path: TEST_USER, csrf_token: csrf }),
       });
       if (!resp.ok) return { ok: false, status: resp.status, token: '' };
       const body = await resp.json();
@@ -334,7 +337,7 @@ test.describe('Link sharing', () => {
       ignoreHTTPSErrors: true,
     });
     const publicPage = await publicContext.newPage();
-    const dlResp = await publicPage.goto(`https://anime-sanctuary.net/dl/${result.token}`);
+    const dlResp = await publicPage.goto(`${test.info().project.use.baseURL}/dl/${result.token}`);
 
     expect(dlResp?.status()).not.toBe(401);
     expect(dlResp?.status()).not.toBe(403);
@@ -350,8 +353,8 @@ test.describe('Link sharing', () => {
 test.describe('Dashboard', () => {
   test('system dashboard summary is visible for admin', async ({ page }) => {
     test.skip(
-      (process.env.SHAREBOX_TEST_USER || 'folken') !== 'folken',
-      'Dashboard only shown for admin (folken)'
+      process.env.SHAREBOX_TEST_ADMIN === '0',
+      'Dashboard only shown for an admin'
     );
 
     await page.goto('/share/');
@@ -368,8 +371,8 @@ test.describe('Dashboard', () => {
 
   test('expanding dashboard shows metric cards', async ({ page }) => {
     test.skip(
-      (process.env.SHAREBOX_TEST_USER || 'folken') !== 'folken',
-      'Dashboard only shown for admin (folken)'
+      process.env.SHAREBOX_TEST_ADMIN === '0',
+      'Dashboard only shown for an admin'
     );
 
     await page.goto('/share/');
@@ -390,10 +393,10 @@ test.describe('Dashboard', () => {
 test.describe('Player integration', () => {
   test('streamable video files show a play button', async ({ page }) => {
     // Navigate to the ctrl.php browse API directly to find a video file path
-    const apiPage = await page.request.get('/share/ctrl.php?cmd=browse&path=folken');
+    const apiPage = await page.request.get(`/share/ctrl.php?cmd=browse&path=${TEST_USER}`);
     const apiOk = apiPage.ok();
     if (!apiOk) {
-      test.skip(true, 'Could not browse folken directory');
+      test.skip(true, 'Could not browse the user folder');
       return;
     }
 
@@ -404,12 +407,12 @@ test.describe('Player integration', () => {
     );
 
     if (!videoEntry) {
-      test.skip(true, 'No video file found in folken/ to test player button');
+      test.skip(true, 'No video file found in the user folder to test player button');
       return;
     }
 
     // Navigate to the folder containing the video
-    await page.goto('/share/?open=folken');
+    await page.goto(`/share/?open=${TEST_USER}`);
     await waitForFileList(page);
 
     // Find the file item for this video — it should have a play action

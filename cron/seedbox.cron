@@ -15,4 +15,4 @@ PYTHONIOENCODING=utf-8
 */15 * * * * root python3 /var/www/sharebox/scripts/seedbox/nvme-to-raid >> /var/www/sharebox/data/logs/nvme-to-raid.log 2>&1
 
 # Snapshot rtorrent : peers, top torrents, DHT, FDs, detection crash (toutes les 5 min)
-*/5 * * * * root RTORRENT_SOCK=/var/run/rtorrent/ropixv2.sock python3 /var/www/sharebox/scripts/seedbox/rtorrent-stats-snapshot >> /var/www/sharebox/data/logs/rtorrent-stats.log 2>&1
+*/5 * * * * root RTORRENT_SOCK=/var/run/rtorrent/seedbox.sock python3 /var/www/sharebox/scripts/seedbox/rtorrent-stats-snapshot >> /var/www/sharebox/data/logs/rtorrent-stats.log 2>&1

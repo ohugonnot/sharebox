@@ -26,7 +26,7 @@ NO_RATIO_HOSTS = [
 
 # qBittorrent config
 QB_URL  = 'http://127.0.0.1:8181'
-QB_USER = 'ropixv2'
+QB_USER = 'seedbox'
 QB_PASS = ''
 
 _qb_cookie = None
@@ -52,7 +52,7 @@ def detect_backend():
             return 'qbt'
     except Exception:
         pass
-    sock = os.environ.get('RTORRENT_SOCK', '/var/run/rtorrent/ropixv2.sock')
+    sock = os.environ.get('RTORRENT_SOCK', '/var/run/rtorrent/seedbox.sock')
     if os.path.exists(sock):
         return 'rt'
     return 'qbt'

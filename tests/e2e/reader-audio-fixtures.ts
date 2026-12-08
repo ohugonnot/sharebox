@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
+import * as os from 'node:os';
 
 export const HOSTILE_PDFS = [
   '"><script>.pdf',
@@ -48,7 +49,7 @@ function ffmpeg(...args: string[]) {
 }
 
 export function createFixtures(): string {
-  const dir = `/home/folken/.sharebox_e2e_${crypto.randomBytes(6).toString('hex')}`;
+  const dir = `${os.homedir()}/.sharebox_e2e_${crypto.randomBytes(6).toString('hex')}`;
   fs.mkdirSync(dir, { mode: 0o755 });
   try {
     const mk = (...p: string[]) => { const d = path.join(dir, ...p); fs.mkdirSync(d, { recursive: true }); return d; };
