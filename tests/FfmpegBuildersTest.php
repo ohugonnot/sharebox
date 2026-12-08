@@ -89,6 +89,7 @@ class FfmpegBuildersTest extends TestCase
     {
         $a = buildFfmpegInputArgs('/media/my movie.mkv');
         $this->assertStringContainsString('+genpts', $a);
+        $this->assertSame(1, substr_count($a, ffmpeg_input_guard() . ' -fflags +genpts+discardcorrupt -i '), 'the input is guarded');
         $this->assertStringContainsString("'/media/my movie.mkv'", $a); // escapeshellarg
         $this->assertStringNotContainsString('-hwaccel', $a);
     }
@@ -126,7 +127,7 @@ class FfmpegBuildersTest extends TestCase
         $cmd = buildRemuxCmd('/m/a.mkv', 0, true, 5.136, '/tmp/x.log', '', 4.92);
         $this->assertSame(2, substr_count($cmd, ' -i '), 'picture and sound inputs');
         $this->assertStringNotContainsString('-thread_queue_size', $cmd, 'ffmpeg 9 rejects it before -i');
-        $this->assertSame(2, substr_count($cmd, '-fflags +genpts+discardcorrupt -i '));
+        $this->assertSame(2, substr_count($cmd, ffmpeg_input_guard() . ' -fflags +genpts+discardcorrupt -i '), 'both inputs keep the format and protocol whitelist');
         $this->assertStringContainsString('-map 1:a:0', $cmd);
     }
 
