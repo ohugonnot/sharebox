@@ -106,7 +106,8 @@ if ($limitedFile && ($streamRequest || isset($_COOKIE[session_name()]))) {
 }
 
 // Vérifier la limite de téléchargements
-if ($link['max_downloads'] !== null && !$sessionCountedStream && (int)$link['download_count'] >= (int)$link['max_downloads']) {
+// On a folder link only the ZIP is counted, so only the ZIP is refused: browsing and streaming stay open.
+if ($link['max_downloads'] !== null && !$sessionCountedStream && ($limitedFile || ($_GET['zip'] ?? '') === '1') && (int)$link['download_count'] >= (int)$link['max_downloads']) {
     stream_log('ACCESS 410 | token=' . $token . ' | max_downloads reached (' . $link['download_count'] . '/' . $link['max_downloads'] . ')');
     http_response_code(410);
     afficher_erreur('Lien épuisé', 'Ce lien a atteint sa limite de téléchargements.');
@@ -470,6 +471,10 @@ if (is_dir($resolvedPath)) {
 
     // Mode ZIP : télécharger tout le dossier en un seul fichier
     if (isset($_GET['zip']) && $_GET['zip'] === '1') {
+        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'HEAD') {
+            header('Content-Type: application/zip');
+            exit;
+        }
         stream_log('ZIP start | ' . basename($resolvedPath));
         // Before the walk: the walk is the costly part, anonymous holders of a link must not run it in parallel without bound.
         [$zipSlot, $zipQueued] = acquireStreamSlot();
@@ -493,6 +498,9 @@ if (is_dir($resolvedPath)) {
         $zipList = tempnam(sys_get_temp_dir(), 'sb_zip_');
         file_put_contents($zipList, implode("\n", $zipFiles) . "\n");
         register_shutdown_function(function () use ($zipList) { @unlink($zipList); });
+
+        // Counted once the ZIP is known to be servable, so a refused or empty one does not use a download.
+        if ($link['max_downloads'] !== null) count_stream_download($db, $link, $token);
 
         header('Content-Type: application/zip');
         $safeZipName = preg_replace('/[\r\n\0]/', '', $zipName);

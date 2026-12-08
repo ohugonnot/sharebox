@@ -520,6 +520,80 @@ class ShareFileAccessHttpTest extends TestCase
         $this->assertStringNotContainsString('TOP SECRET', implode('', $this->zipContents));
     }
 
+    private function limitedFolder(): void
+    {
+        $w = self::$app->work;
+        mkdir("$w/media/share/album", 0755, true);
+        file_put_contents("$w/media/share/album/a.txt", 'A');
+        $this->share('zip-tok', "$w/media/share", 'dir', 1);
+    }
+
+    public function testZipCountsAsOneDownloadOfAFolderLinkWithALimit(): void
+    {
+        $this->limitedFolder();
+
+        $this->assertSame(200, self::$app->request('GET', '/dl/zip-tok?p=album')['code'], 'browsing is not counted');
+        $this->assertSame(0, $this->downloadCount('zip-tok'));
+        $first = self::$app->request('GET', '/dl/zip-tok?p=album&zip=1');
+        $second = self::$app->request('GET', '/dl/zip-tok?p=album&zip=1');
+
+        $this->assertSame(200, $first['code']);
+        $this->assertSame(1, $this->downloadCount('zip-tok'));
+        $this->assertSame(410, $second['code']);
+        $this->assertSame(1, $this->downloadCount('zip-tok'));
+    }
+
+    public function testBrowsingAndFilesOfAFolderLinkKeepWorkingAfterItsZipLimit(): void
+    {
+        $this->limitedFolder();
+        self::$app->request('GET', '/dl/zip-tok?p=album&zip=1');
+
+        $this->assertSame(1, $this->downloadCount('zip-tok'));
+        $this->assertSame(200, self::$app->request('GET', '/dl/zip-tok')['code'], 'root listing');
+        $this->assertSame(200, self::$app->request('GET', '/dl/zip-tok?p=album')['code'], 'sub listing');
+        $this->assertSame(200, self::$app->request('GET', '/dl/zip-tok?p=album/a.txt')['code'], 'a file inside');
+        $this->assertSame(1, $this->downloadCount('zip-tok'));
+    }
+
+    public function testRefusedZipsDoNotUseADownload(): void
+    {
+        $w = self::$app->work;
+        self::$app->setConfig($this->baseConfig() . "define('MAX_ZIP_FILES', 1);\n");
+        mkdir("$w/media/share/big", 0755, true);
+        mkdir("$w/media/share/empty", 0755, true);
+        foreach (['a', 'b'] as $name) file_put_contents("$w/media/share/big/$name.txt", $name);
+        $this->share('zip-tok', "$w/media/share", 'dir', 1);
+
+        $tooBig = self::$app->request('GET', '/dl/zip-tok?p=big&zip=1');
+        $empty = self::$app->request('GET', '/dl/zip-tok?p=empty&zip=1');
+
+        $this->assertSame(413, $tooBig['code']);
+        $this->assertSame(404, $empty['code']);
+        $this->assertSame(0, $this->downloadCount('zip-tok'));
+    }
+
+    public function testHeadOnAZipIsNotADownload(): void
+    {
+        $this->limitedFolder();
+
+        self::$app->request('HEAD', '/dl/zip-tok?p=album&zip=1');
+
+        $this->assertSame(0, $this->downloadCount('zip-tok'));
+        $this->assertSame(200, self::$app->request('GET', '/dl/zip-tok?p=album&zip=1')['code']);
+    }
+
+    public function testZipOfAnUnlimitedFolderLinkIsNotCounted(): void
+    {
+        $w = self::$app->work;
+        mkdir("$w/media/share/album", 0755, true);
+        file_put_contents("$w/media/share/album/a.txt", 'A');
+        $this->share('zip-tok', "$w/media/share");
+
+        self::$app->request('GET', '/dl/zip-tok?p=album&zip=1');
+
+        $this->assertSame(0, (int)self::$app->db()->query("SELECT download_count FROM links WHERE token = 'zip-tok'")->fetchColumn());
+    }
+
     public function testZipKeepsASymlinkThatStaysInTheShareOrGoesToTheNvmeTier(): void
     {
         $w = self::$app->work;
