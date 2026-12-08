@@ -7,7 +7,7 @@ import subprocess
 import os
 
 QB_URL  = 'http://127.0.0.1:8181'
-QB_USER = 'ropixv2'
+QB_USER = 'seedbox'
 QB_PASS = ''
 MAX_WARM_GB = 30  # ne pas cacher plus de 30 GB
 cookie = None

@@ -14,7 +14,7 @@ import urllib.parse
 from datetime import datetime
 
 QB_URL       = 'http://127.0.0.1:8181'
-QB_USER      = 'ropixv2'
+QB_USER      = 'seedbox'
 QB_PASS      = ''
 THRESHOLD_KB = 50      # kick si upload < 50 KB/s
 MIN_PEERS    = 5       # ne pas vider un torrent avec peu de peers

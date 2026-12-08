@@ -22,7 +22,7 @@ CHECK_TIMEOUT  = 5
 
 # qBittorrent config
 QB_URL  = 'http://127.0.0.1:8181'
-QB_USER = 'ropixv2'
+QB_USER = 'seedbox'
 QB_PASS = ''
 
 _qb_cookie = None
@@ -174,7 +174,7 @@ def rt_run():
     import glob as glob_mod
 
     SESSION_DIR = os.environ.get('RTORRENT_SESSION',
-                                 '/home/storage/users/ropixv2/.rtorrent.session')
+                                 '/home/storage/users/seedbox/.rtorrent.session')
 
     def bdecode(data, pos=0):
         if data[pos:pos+1] == b'i':

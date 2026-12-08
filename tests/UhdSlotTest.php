@@ -99,8 +99,8 @@ class UhdSlotTest extends TestCase
     {
         session_id('anonymoussession1');
         $this->assertSame('s:' . md5('anonymoussession1'), uhdHolderId());
-        $_SESSION['sharebox_user'] = 'folken';
-        $this->assertSame('u:folken', uhdHolderId());
+        $_SESSION['sharebox_user'] = 'alice';
+        $this->assertSame('u:alice', uhdHolderId());
     }
 
     public function testAnonymousHolderIdIgnoresTheIpAddress(): void

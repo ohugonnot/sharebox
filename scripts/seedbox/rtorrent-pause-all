@@ -5,7 +5,7 @@ Appele par ExecStartPost dans le service systemd.
 """
 import sys, time, os, socket as sock
 
-SOCKET = os.environ.get('RTORRENT_SOCK', '/var/run/rtorrent/ropixv2.sock')
+SOCKET = os.environ.get('RTORRENT_SOCK', '/var/run/rtorrent/seedbox.sock')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 def wait_socket(timeout=10):

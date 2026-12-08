@@ -5,7 +5,7 @@ Lance en background par le service systemd apres le pause-all.
 """
 import sys, time, os, socket as sock
 
-SOCKET = os.environ.get('RTORRENT_SOCK', '/var/run/rtorrent/ropixv2.sock')
+SOCKET = os.environ.get('RTORRENT_SOCK', '/var/run/rtorrent/seedbox.sock')
 DELAY  = 8   # secondes entre chaque resume
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
