@@ -2078,3 +2078,21 @@ function subtitle_precache_wait(PDO $db, string $path, int $track, int $mtime, i
     $st->execute([':p' => $path, ':t' => $track, ':m' => $mtime]);
     return (bool)$st->fetch();
 }
+
+/**
+ * Link back to a host site (BACK_LINK_URL). Shown in the authenticated browser
+ * (/dl/home); on share links (/dl/<token>) only with BACK_LINK_ON_SHARES = true,
+ * for installs where everyone who gets a link also has an account on the host site.
+ */
+function back_link_html(string $class = 'header-back'): string
+{
+    if (!defined('BACK_LINK_URL') || BACK_LINK_URL === '') {
+        return '';
+    }
+    if (!defined('SHAREBOX_BROWSE_ENTRY') && !(defined('BACK_LINK_ON_SHARES') && BACK_LINK_ON_SHARES === true)) {
+        return '';
+    }
+    $label = (defined('BACK_LINK_LABEL') && BACK_LINK_LABEL !== '') ? BACK_LINK_LABEL : 'Home';
+    return '<a class="' . htmlspecialchars($class, ENT_QUOTES) . '" href="' . htmlspecialchars(BACK_LINK_URL, ENT_QUOTES) . '">&larr; '
+        . htmlspecialchars($label, ENT_QUOTES) . '</a>';
+}

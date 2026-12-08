@@ -540,8 +540,10 @@ function afficher_listing(string $dirPath, string $basePath, string $token, stri
 
     $baseUrl = '/dl/' . htmlspecialchars($token);
     $shareNameHtml = htmlspecialchars($shareName);
+    $backLinkHtml = back_link_html();
     $folderName = $subPath !== '' ? basename($subPath) : $shareName;
     $folderNameHtml = htmlspecialchars($folderName);
+    $backLinkHtml = back_link_html();
     $pageTitleHtml = $subPath !== '' ? $folderNameHtml . ' — ' . $shareNameHtml : $shareNameHtml;
     $css = css_public();
     $hasFolders = count($folders) > 0;
@@ -602,6 +604,8 @@ function afficher_listing(string $dirPath, string $basePath, string $token, stri
 .header { display:flex; align-items:center; gap:.7rem; margin-bottom:1rem; padding-bottom:1rem; border-bottom:1px solid var(--border); }
 .header-icon { width:36px; height:36px; background:var(--accent-soft); border-radius:var(--radius-md); display:flex; align-items:center; justify-content:center; flex-shrink:0; }
 .header-title { font-size:1.1rem; font-weight:700; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.header-back { margin-left:auto; flex-shrink:0; color:var(--text-secondary); font-size:.8rem; text-decoration:none; padding:.3rem .6rem; border:1px solid var(--border); border-radius:var(--radius-sm); }
+.header-back:hover { color:var(--accent); border-color:var(--accent); }
 .breadcrumb { display:flex; align-items:center; gap:.1rem; margin-bottom:1.1rem; font-size:.82rem; overflow-x:auto; white-space:nowrap; -webkit-overflow-scrolling:touch; scrollbar-width:none; padding:.3rem 0; }
 .breadcrumb::-webkit-scrollbar { display:none; }
 .breadcrumb a { color:var(--accent); text-decoration:none; font-weight:500; flex-shrink:0; }
@@ -750,6 +754,7 @@ function afficher_listing(string $dirPath, string $basePath, string $token, stri
     <div class="header">
         <div class="header-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style="color:var(--accent)"><path d="M2 6a2 2 0 012-2h5l2 2h9a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V6z"/></svg></div>
         <div class="header-title">{$folderNameHtml}</div>
+        {$backLinkHtml}
     </div>
     <nav class="breadcrumb">{$breadcrumb}</nav>
 HTML;
@@ -2064,6 +2069,7 @@ function afficher_player(string $token, string $shareName, string $subPath, stri
     }
 
     $tag = $mediaType === 'video' ? 'video' : 'audio';
+    $homeHtml = back_link_html('player-btn');
     $controlsAttr = $mediaType === 'audio' ? 'controls' : '';
     $backHtml = $backUrl
         ? '<a class="player-btn" href="' . $backUrl . '"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg> Retour</a>'
@@ -2122,6 +2128,7 @@ function afficher_player(string $token, string $shareName, string $subPath, stri
 <body>
 <div class="page">
     <div class="player-toolbar">
+        {$homeHtml}
         {$backHtml}
         {$prevBtnHtml}
         <span class="player-name" title="{$fileNameHtml}">{$fileNameHtml}</span>
@@ -2207,6 +2214,7 @@ function afficher_search_results(string $basePath, string $token, string $shareN
     $cardColors = ['#c06020','#2a7a5a','#4a5a8a','#8a4a6a','#5a7a3a','#7a5a2a','#3a6a7a','#6a3a5a'];
     $css = css_public();
     $shareNameHtml = htmlspecialchars($shareName);
+    $backLinkHtml = back_link_html();
     $queryHtml = htmlspecialchars($query);
     $baseUrl = '/dl/' . htmlspecialchars($token);
     $baseUrlJs = json_encode($baseUrl, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
@@ -2257,6 +2265,8 @@ function afficher_search_results(string $basePath, string $token, string $shareN
 .header { display:flex; align-items:center; gap:.7rem; margin-bottom:1rem; padding-bottom:1rem; border-bottom:1px solid var(--border); }
 .header-icon { width:36px; height:36px; background:var(--accent-soft); border-radius:var(--radius-md); display:flex; align-items:center; justify-content:center; flex-shrink:0; }
 .header-title { font-size:1.1rem; font-weight:700; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.header-back { margin-left:auto; flex-shrink:0; color:var(--text-secondary); font-size:.8rem; text-decoration:none; padding:.3rem .6rem; border:1px solid var(--border); border-radius:var(--radius-sm); }
+.header-back:hover { color:var(--accent); border-color:var(--accent); }
 .toolbar { display:flex; align-items:center; gap:.4rem; margin-bottom:.9rem; flex-wrap:wrap; }
 .toolbar-info { color:var(--text-muted); font-size:.79rem; margin-right:auto; }
 .search-box { padding:.3rem .65rem; border:1px solid var(--border); border-radius:var(--radius-sm); background:rgba(255,255,255,.03); color:var(--text-primary); font-family:var(--font-sans); font-size:.8rem; outline:none; transition:border-color .15s; width:200px; }
@@ -2299,6 +2309,7 @@ function afficher_search_results(string $basePath, string $token, string $shareN
     <div class="header">
         <div class="header-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></div>
         <div class="header-title">{$shareNameHtml}</div>
+        {$backLinkHtml}
     </div>
     <a class="search-back" href="{$backUrl}">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>

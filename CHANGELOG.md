@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Link back to a host site.** `BACK_LINK_URL` (and `BACK_LINK_LABEL`, default `Home`) adds a "← label" button to the authenticated browser (`/dl/home`). With `BACK_LINK_ON_SHARES = true` it also shows on share links (`/dl/<token>`: folder listing, video player, reader, audiobook), for installs where everyone who gets a link has an account on the host site. Unset: nothing changes.
+
 ## [5.2.0] - 2026-12-07
 
 ### Changed

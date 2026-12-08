@@ -28,6 +28,7 @@ function media_page_open(string $title, string $backUrl, ?string $cover, array $
     }
     $coverHtml = $cover !== null ? '<img class="mp-cover" src="' . media_html($cover) . '" alt="">' : '';
     $backHtml = media_html($backUrl);
+    $homeHtml = back_link_html('mp-back');
     echo <<<HTML
 <!DOCTYPE html>
 <html lang="fr">
@@ -54,6 +55,7 @@ function media_page_open(string $title, string $backUrl, ?string $cover, array $
 <div class="mp-page">
     <div class="mp-bar" data-rd-chrome>
         <a class="mp-back" href="{$backHtml}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg> Retour</a>
+        {$homeHtml}
         {$coverHtml}
         <h1 class="mp-title">{$titleHtml}</h1>
     </div>

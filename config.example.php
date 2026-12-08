@@ -64,6 +64,12 @@ define('MAX_ZIP_SIZE', 10 * 1024 * 1024 * 1024);
 // Above this source bitrate (kb/s) the player transcodes instead (bandwidth quota). 0 = no ceiling.
 // define('STREAM_REMUX_MAX_KBPS', 12000);
 
+// Link back to a host site, shown in the authenticated browser (/dl/home).
+// define('BACK_LINK_URL', '/');
+// define('BACK_LINK_LABEL', 'Home');
+// Also on share links (/dl/<token>), when everyone who gets a link has an account on the host site:
+// define('BACK_LINK_ON_SHARES', true);
+
 // ── Reader ───────────────────────────────────────────────────────────────────
 // EPUB books in the reader (needs foliate-js, not shipped yet). PDF always works.
 // define('READER_EPUB_ENABLED', false);
