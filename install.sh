@@ -24,32 +24,87 @@ ok()    { echo -e "${GREEN}[+]${NC} $*"; }
 warn()  { echo -e "${YELLOW}[!]${NC} $*"; }
 err()   { echo -e "${RED}[x]${NC} $*"; exit 1; }
 
-# Writes stdin to the site file $1. A file that differs is kept, with the new text next to it
-# in $1.new: it may carry a server name or TLS lines added by hand or by certbot.
+STATE_DIR="/var/lib/sharebox"
+
+# Writes stdin to the site file $1. A file changed since the installer wrote it (its checksum
+# is recorded) is kept: it may carry a server name or TLS lines added by hand or by certbot.
+# The new text then waits in $SITE_CONF_PROPOSED, where no web server include picks it up.
 SITE_CONF_KEPT=""
 write_site_conf() {
-    cat > "$1.new"
-    if [[ ! -e "$1" ]]; then
-        mv "$1.new" "$1"
-    elif cmp -s "$1" "$1.new"; then
-        rm "$1.new"
+    local id="${1#/etc/}"
+    id="${id//\//-}"
+    SITE_CONF_RECORD="$STATE_DIR/$id.sha256"
+    SITE_CONF_PROPOSED="$STATE_DIR/proposed/$id"
+    mkdir -p "$STATE_DIR/proposed"
+    cat > "$SITE_CONF_PROPOSED"
+    if [[ ! -e "$1" ]] || cmp -s "$1" "$SITE_CONF_PROPOSED" || sha256sum --status -c "$SITE_CONF_RECORD" 2>/dev/null; then
+        cp "$SITE_CONF_PROPOSED" "$1"
+        record_site_conf "$1"
     else
-        warn "$1 differs from the installer's version: kept as it is. Compare it with $1.new and merge what you need."
         SITE_CONF_KEPT=1
     fi
 }
 
+record_site_conf() {
+    rm "$SITE_CONF_PROPOSED"
+    sha256sum "$1" > "$SITE_CONF_RECORD"
+}
+
+# Says what became of a kept site file $1; the rest of the arguments is the config test.
+# Older installers recorded no checksum and could leave a file the web server refuses: when
+# the test fails with such a file and passes with the new one, the new one takes over.
+settle_kept_site_conf() {
+    local conf="$1" aside
+    shift
+    [[ -n "$SITE_CONF_KEPT" ]] || return 0
+    if [[ ! -e "$SITE_CONF_RECORD" ]] && ! "$@" &>/dev/null; then
+        mkdir -p "$STATE_DIR/replaced"
+        aside="$STATE_DIR/replaced/${SITE_CONF_PROPOSED##*/}.$(date +%Y%m%d-%H%M%S)"
+        cp -p "$conf" "$aside"
+        cp "$SITE_CONF_PROPOSED" "$conf"
+        if "$@" &>/dev/null; then
+            record_site_conf "$conf"
+            SITE_CONF_KEPT=""
+            warn "$conf came from an older installer and failed the configuration test: replaced by the new version. The old file is in $aside."
+            return 0
+        fi
+        cp -p "$aside" "$conf"
+        rm "$aside"
+    fi
+    warn "$conf differs from what the installer wrote: kept as it is. Compare it with $SITE_CONF_PROPOSED and merge what you need."
+}
+
 # True when nobody uses the default site $1: it is still the file its package shipped,
-# and /var/www/html holds nothing but the placeholder pages of nginx and Apache.
+# /var/www/html holds nothing but the placeholder pages of nginx and Apache, and no other
+# site is enabled (without the default site, that one would answer every unknown name).
 default_site_unused() {
-    local sum page
+    local sum conffiles enabled site page
     sum="$(md5sum "$1" 2>/dev/null | cut -d' ' -f1)"
-    [[ -n "$sum" ]] && dpkg-query -W -f='${Conffiles}\n' 2>/dev/null | grep -qF " $1 $sum" || return 1
+    # No pipe into grep -q: it closes the pipe early and pipefail turns that into a failure.
+    conffiles="$(dpkg-query -W -f='${Conffiles}\n' 2>/dev/null)"
+    [[ -n "$sum" && "$conffiles" == *" $1 $sum"* ]] || return 1
+    enabled="${1/sites-available/sites-enabled}"
+    for site in "${enabled%/*}"/*; do
+        [[ "$site" == "$enabled" || "${site##*/}" == sharebox.conf || ! -e "$site" ]] || return 1
+    done
     for page in /var/www/html/* /var/www/html/.[!.]*; do
         [[ -e "$page" ]] || continue
         cmp -s "$page" /usr/share/nginx/html/index.html \
             || cmp -s "$page" /usr/share/apache2/default-site/index.html || return 1
     done
+}
+
+# True when the running web server hands a request without a host name to ShareBox. Asked
+# over HTTP: which site is the default one depends on every other site file. The reload is
+# not instant, hence the retries.
+share_answers_by_ip() {
+    local reply
+    for _ in 1 2 3 4 5 6; do
+        reply="$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/80 && printf "GET /share/ HTTP/1.0\r\n\r\n" >&3 && cat <&3' 2>/dev/null)" || true
+        [[ "$reply" == *'realm="ShareBox"'* ]] && return 0
+        sleep 0.5
+    done
+    return 1
 }
 
 # --- Root check ---
@@ -371,18 +426,20 @@ NGINXEOF
     # If not using apps/ pattern, create symlink
     if [[ "$NGINX_CONF" == "/etc/nginx/sites-available/sharebox.conf" ]]; then
         ln -sf "$NGINX_CONF" /etc/nginx/sites-enabled/sharebox.conf
-        # The stock default site is the default server on port 80 and would answer instead.
-        if [[ -L /etc/nginx/sites-enabled/default ]]; then
-            if [[ -z "$SITE_CONF_KEPT" ]] && default_site_unused /etc/nginx/sites-available/default; then
-                rm /etc/nginx/sites-enabled/default
-            else
-                warn "Another default site is enabled: set server_name in $NGINX_CONF to the name ShareBox must answer on."
-            fi
-        fi
+    fi
+    settle_kept_site_conf "$NGINX_CONF" nginx -t
+    # The stock default site is the default server on port 80 and would answer instead.
+    if [[ -n "$NGINX_SERVER_OPEN" && -L /etc/nginx/sites-enabled/default && -z "$SITE_CONF_KEPT" ]] \
+        && default_site_unused /etc/nginx/sites-available/default; then
+        rm /etc/nginx/sites-enabled/default
     fi
 
     nginx -t 2>/dev/null || err "Nginx configuration test failed. Check $NGINX_CONF"
     systemctl reload nginx
+    # Not in the apps/ layout: the server block is not ours and may serve HTTPS only.
+    if [[ -n "$NGINX_SERVER_OPEN" ]] && ! share_answers_by_ip; then
+        warn "A request for /share/ by IP address on port 80 does not get the ShareBox password prompt. When another site answers there, set server_name in $NGINX_CONF to the name ShareBox must answer on."
+    fi
     ok "Nginx configured and reloaded"
 
 else
@@ -424,16 +481,17 @@ APACHEEOF
 
     a2enmod rewrite proxy_fcgi setenvif > /dev/null 2>&1
     a2ensite sharebox > /dev/null 2>&1
+    settle_kept_site_conf "$APACHE_CONF" apache2ctl -t
     # The stock default site is the first virtual host on port 80 and would answer instead.
-    if [[ -L /etc/apache2/sites-enabled/000-default.conf ]]; then
-        if [[ -z "$SITE_CONF_KEPT" ]] && default_site_unused /etc/apache2/sites-available/000-default.conf; then
-            a2dissite 000-default > /dev/null 2>&1
-        else
-            warn "Another default site is enabled: set ServerName in $APACHE_CONF to the name ShareBox must answer on."
-        fi
+    if [[ -L /etc/apache2/sites-enabled/000-default.conf && -z "$SITE_CONF_KEPT" ]] \
+        && default_site_unused /etc/apache2/sites-available/000-default.conf; then
+        a2dissite 000-default > /dev/null 2>&1
     fi
     apache2ctl -t 2>/dev/null || err "Apache configuration test failed."
     systemctl reload apache2
+    if ! share_answers_by_ip; then
+        warn "A request for /share/ by IP address on port 80 does not get the ShareBox password prompt. When another site answers there, set ServerName in $APACHE_CONF to the name ShareBox must answer on."
+    fi
     ok "Apache configured and reloaded"
 fi
 
