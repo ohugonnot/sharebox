@@ -1023,9 +1023,11 @@ test.describe('TMDB write gate', () => {
   test('admin passes the gate (not 403)', async ({ page }) => {
     requireLocal();
     await loginLocal(page);
-    // With an admin session the gate opens; the handler then runs (200, possibly
-    // "TMDB_API_KEY not configured" in the demo) — but never the 403 from the gate.
-    const resp = await page.request.get(BROWSE_ROOT + '?tmdb_reload=1');
+    // With an admin session and the CSRF header the page sends, the gate opens: never a 403.
+    // A GET, not the reload POST, which would wipe the posters of a local demo.
+    const resp = await page.request.get(BROWSE_ROOT + '?tmdb_reload=1', {
+      headers: { 'X-Requested-With': 'sharebox' },
+    });
     expect(resp.status()).not.toBe(403);
   });
 });
