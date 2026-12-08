@@ -27,7 +27,7 @@ NO_RATIO_HOSTS = [
 # qBittorrent config
 QB_URL  = 'http://127.0.0.1:8181'
 QB_USER = 'ropixv2'
-QB_PASS = 'Lip8NebW8Z8HrbX'
+QB_PASS = ''
 
 _qb_cookie = None
 
