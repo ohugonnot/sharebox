@@ -341,6 +341,7 @@ try {
                 $input['confirm_password'] ?? ''
             );
             if (isset($result['ok'])) {
+                retire_initial_admin_password();
                 // The new hash would close this very session at the next request.
                 $ownRow = get_db()->prepare("SELECT * FROM users WHERE username = ?");
                 $ownRow->execute([$username]);

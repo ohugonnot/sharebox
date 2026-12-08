@@ -396,6 +396,10 @@ curl -fsSL https://raw.githubusercontent.com/ohugonnot/sharebox/master/install.s
 
 Prompts for media path, admin credentials, and web server choice. It needs a terminal (no unattended mode): with `curl ... | sudo bash` the questions are read from `/dev/tty`, and without one it stops with an error. Installs everything and configures nginx or Apache automatically.
 
+### First admin password
+
+The first visit to the login page creates `admin` with a random password (unless `SHAREBOX_ADMIN_USER` and `SHAREBOX_ADMIN_PASS` are set). It is written to `data/initial-admin-password` next to `share.db` (mode 0600, not in the web server log): `sudo cat /var/www/sharebox/data/initial-admin-password`. The file is deleted once the admin password has been changed.
+
 ### Manual installation
 
 ```bash

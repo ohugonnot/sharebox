@@ -206,9 +206,46 @@ function ensure_admin_exists(): ?string {
         $db->prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')")
            ->execute([$user, password_hash($pass, PASSWORD_BCRYPT)]);
         if (!getenv('SHAREBOX_ADMIN_PASS')) {
-            error_log("ShareBox: admin user '$user' created with password: $pass");
+            // Not in error_log: the web server log is readable by other groups.
+            $file = initial_admin_password_file();
+            $saved = write_private_file($file, $pass . "\n");
+            // An unwritable data dir must not lock the admin out: log the password as the last resort.
+            error_log($saved
+                ? "ShareBox: admin user '$user' created, its password is in $file"
+                : "ShareBox: admin user '$user' created with password: $pass ($file is not writable)");
             return $pass;
         }
     }
     return null;
+}
+
+// Temp file then rename: a reader never sees a half-written password.
+function write_private_file(string $file, string $content): bool {
+    $oldUmask = umask(077);
+    $tmp = @tempnam(dirname($file), '.sb_tmp_');
+    umask($oldUmask);
+    if ($tmp === false) return false;
+    if (@file_put_contents($tmp, $content) === false || !@rename($tmp, $file)) {
+        @unlink($tmp);
+        return false;
+    }
+    return true;
+}
+
+function initial_admin_password_file(): string {
+    return dirname(DB_PATH) . '/initial-admin-password';
+}
+
+// The file goes once it opens no account any more (docker/entrypoint.sh also drops an empty one).
+// Called when a password changes, not per request: it costs one bcrypt check per user.
+function retire_initial_admin_password(): void {
+    $file = initial_admin_password_file();
+    $saved = is_file($file) ? @file_get_contents($file) : false;
+    if ($saved === false) return;
+    $saved = rtrim($saved, "\r\n");
+    if ($saved === '') return;
+    foreach (get_db()->query("SELECT password_hash FROM users")->fetchAll(PDO::FETCH_COLUMN) as $hash) {
+        if (password_verify($saved, $hash)) return;
+    }
+    @unlink($file);
 }

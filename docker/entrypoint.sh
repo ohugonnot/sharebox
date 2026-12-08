@@ -88,7 +88,7 @@ if [ -n "$ADMIN_PASS" ]; then
 fi
 export SHAREBOX_ADMIN_USER="$ADMIN_USER"
 export SHAREBOX_ADMIN_PASS="$ADMIN_PASS"
-# error_log=/dev/null: auth.php also logs the password, which would repeat the banner.
+# error_log=/dev/null: auth.php logs a pointer to its own password file; the banner below is enough.
 GENERATED_PASS=$(php -d display_errors=stderr -d error_log=/dev/null -r '
     require "/app/db.php";
     require "/app/auth.php";

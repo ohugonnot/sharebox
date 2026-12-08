@@ -203,6 +203,7 @@ if ($action !== '') {
                 if ($newPassword !== '') {
                     $db->prepare("UPDATE users SET password_hash = ? WHERE id = ?")
                        ->execute([password_hash($newPassword, PASSWORD_BCRYPT), $userId]);
+                    retire_initial_admin_password();
                     if ($user['username'] === ($_SESSION['sharebox_user'] ?? '')) {
                         // The new hash would close this very session at the next request.
                         $ownRow = $db->prepare("SELECT * FROM users WHERE id = ?");

@@ -398,6 +398,26 @@ class AccessControlHttpTest extends TestCase
         $this->assertTrue(password_verify('new-bob-pass', $hash));
     }
 
+    public function testChangingAPasswordRetiresTheSavedFirstRunPassword(): void
+    {
+        $file = self::$app->work . '/initial-admin-password';
+        file_put_contents($file, "bob-pass\n");
+        [$bobCookie, $bobCsrf] = $this->session('bob');
+        [$bossCookie, $bossCsrf] = $this->session('boss');
+        $bobId = (int)self::$app->db()->query("SELECT id FROM users WHERE username = 'bob'")->fetchColumn();
+
+        $own = self::$app->postJson('/ctrl.php?cmd=change_password', ['csrf_token' => $bobCsrf, 'current_password' => 'bob-pass', 'new_password' => 'bob-pass-2', 'confirm_password' => 'bob-pass-2'], $bobCookie);
+
+        $this->assertTrue(json_decode($own['body'], true)['ok'] ?? false, $own['body']);
+        $this->assertFileDoesNotExist($file, 'own password change');
+
+        file_put_contents($file, "boss-pass\n");
+        self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $bossCsrf, 'id' => $bobId, 'password' => 'bob-pass-3'], $bossCookie);
+        $this->assertFileExists($file, 'boss-pass still opens the boss account');
+
+        file_put_contents($file, "bob-pass-3\n");
+        self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $bossCsrf, 'id' => $bobId, 'password' => 'bob-pass-4'], $bossCookie);
+        $this->assertFileDoesNotExist($file, 'admin sets a new password');
     }
 
     public function testSeedboxStopGoesThroughTheRtorrentWrapper(): void
