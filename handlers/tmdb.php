@@ -644,7 +644,7 @@ if (isset($_GET['web_poster_save']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
         echo json_encode(['error' => 'the PHP gd extension is missing']);
         exit;
     }
-    $input =json_decode(file_get_contents('php://input'), true);
+    $input = json_decode(file_get_contents('php://input'), true);
     $imageUrl = $input['image_url'] ?? '';
     if (!$imageUrl || !filter_var($imageUrl, FILTER_VALIDATE_URL)) {
         http_response_code(400);

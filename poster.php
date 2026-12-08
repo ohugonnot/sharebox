@@ -9,7 +9,13 @@ if (!$file || !preg_match('/^[a-f0-9]+\.jpg$/', $file)) {
     exit;
 }
 require_once __DIR__ . '/db.php';
+if (!defined('DB_PATH')) {
+    http_response_code(404);
+    exit;
+}
 $path = poster_dir() . '/' . $file;
+// Posters saved before they moved next to the database, on an install with a custom DB_PATH.
+if (!file_exists($path)) $path = __DIR__ . '/data/posters/' . $file;
 if (!file_exists($path)) {
     http_response_code(404);
     exit;
