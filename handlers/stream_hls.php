@@ -78,6 +78,7 @@ if ($mime && str_starts_with($mime, 'video/')) {
         // The refused request that held the lock before us removed the directory with it (and another request may have
         // created it again): what we hold must be the file the path names now, else lock again.
         for ($relock = 0; $startupLock && $relock < 50; $relock++) {
+            clearstatcache(true); // PHP < 8.3 would answer from a cache that still sees the removed directory
             $held = fstat($startupLock);
             $current = @stat($hlsDir . '/.startup.lock');
             if ($current !== false && $current['ino'] === $held['ino'] && $current['dev'] === $held['dev']) break;
