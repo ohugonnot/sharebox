@@ -99,15 +99,16 @@ test.describe('HLS startup', () => {
   const DEMO_VIDEO_PATH = 'Anime/Attack on Titan/Season 1/Attack.on.Titan.S01E01.mkv';
   const DEMO_VIDEO_URL = `/dl/browse?p=${encodeURIComponent(DEMO_VIDEO_PATH)}`;
 
-  test('HLS request retourne m3u8 valide (200) ou m3u8 timeout valide (504)', async ({ page }) => {
+  test('HLS request retourne un m3u8 avec au moins un segment', async ({ page }) => {
     const resp = await page.request.get(DEMO_VIDEO_URL + '&stream=hls', { timeout: 35000 });
     if (resp.status() === 404) test.skip(true, 'Demo video absent');
 
-    expect([200, 504]).toContain(resp.status());
+    // The demo clip is a real video: a 504 here means ffmpeg produced nothing
+    // (the ffmpeg 9 input-option bug shipped behind an accepted 504).
+    expect(resp.status()).toBe(200);
     const body = await resp.text();
-    // Doit toujours retourner un m3u8 valide (fix iter 2 v4.3.0)
     expect(body).toContain('#EXTM3U');
-    // Le tag custom EXT-X-ERROR ne doit plus exister
+    expect(body).toContain('#EXTINF');
     expect(body).not.toContain('#EXT-X-ERROR');
   });
 });
