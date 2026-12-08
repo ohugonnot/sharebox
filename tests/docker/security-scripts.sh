@@ -239,6 +239,15 @@ for name in installer example; do
         printf '\n  }\n}\n'
     } > "$RENDER_DIR/$name.full.conf"
 done
+# docs/INSTALL.md's manual install is a whole server block: run it like the two others.
+{
+    printf 'events {}\nhttp {\n  include /etc/nginx/mime.types;\n'
+    sed -n '/^Create `\/etc\/nginx\/sites-available\/sharebox.conf`:$/,/^```$/p' "$ROOT/docs/INSTALL.md" \
+        | sed -n '/^server {/,/^}/p' | sed 's/listen 80;/listen 8080;/'
+    printf '}\n'
+} > "$RENDER_DIR/manual.full.conf"
+# An empty http block is valid nginx: make a lost heading or fence fail by name.
+grep -q 'listen 8080;' "$RENDER_DIR/manual.full.conf" || fail "INSTALL.md manual server block not found (heading or fence changed)"
 
 NGX="sbsec-nginx-$SUFFIX"; CONTAINERS+=("$NGX")
 docker create --name "$NGX" --entrypoint sh "$NGINX" -c 'sleep 600' >/dev/null
@@ -247,7 +256,7 @@ docker start "$NGX" >/dev/null
 # Configs sit in /etc/nginx so that `include fastcgi_params` resolves; www-data is the docker conf's user.
 docker exec "$NGX" sh -c 'getent group www-data >/dev/null || addgroup -g 82 www-data; adduser -S -D -H -u 82 -G www-data www-data; mkdir -p /run/nginx; cp /conf/* /etc/nginx/'
 
-for name in docker installer example; do
+for name in docker installer example manual; do
     cfg="/etc/nginx/$name.conf"; [ "$name" = docker ] || cfg="/etc/nginx/$name.full.conf"
     if docker exec "$NGX" nginx -t -c "$cfg" >/dev/null 2>&1; then
         ok "nginx -t $name config"
@@ -256,27 +265,44 @@ for name in docker installer example; do
     fi
 done
 
-# Behaviour of the two bare-metal copies (the docker one is attacked through the real image).
+# Behaviour of the bare-metal copies (the docker one is attacked through the real image).
 docker exec "$NGX" sh -c '
     ln -sfn /var/www/sharebox /srv/share
     mkdir -p /var/www/sharebox/tools /var/www/sharebox/.git /var/www/sharebox/data
     echo "<?php secret" > /var/www/sharebox/tools/x.php
     echo "[core]" > /var/www/sharebox/.git/config
     echo "<?php index" > /var/www/sharebox/index.php
+    echo "<?php include-only" > /var/www/sharebox/functions.php
+    echo "<?php include-only" > /var/www/sharebox/browse.php
     echo hello > /var/www/sharebox/real.txt
     echo "u:{PLAIN}p" > /etc/sharebox.htpasswd
     chown -R nginx /var/www/sharebox'
-for name in installer example; do
+for name in installer example manual; do
     docker exec "$NGX" sh -c "nginx -c /etc/nginx/$name.full.conf" >/dev/null 2>&1 || { fail "nginx did not start with the $name config"; continue; }
     sleep 1
-    for case in "tools/x.php:403" ".git/config:403" "zzz:404" "real.txt:200" "data/x:403"; do
+    for case in "tools/x.php:403" ".git/config:403" "zzz:404" "real.txt:200" "data/x:403" \
+                "functions.php:404" "browse.php:404" "index.php:502" "index.php/x.php:404"; do
         path="${case%:*}"; want="${case##*:}"
         got="$(docker exec "$NGX" sh -c "curl -s -o /dev/null -w '%{http_code}' -u u:p http://127.0.0.1:8080/share/$path" 2>/dev/null || true)"
         [ "$got" = "$want" ] && ok "$name conf: /share/$path = $got" || fail "$name conf: /share/$path returned $got, expected $want"
     done
+    loc="$(docker exec "$NGX" sh -c "curl -sI -u u:p http://127.0.0.1:8080/share" 2>/dev/null | tr -d '\r' | sed -n 's/^[Ll]ocation: //p' || true)"
+    [ "$loc" = /share/ ] && ok "$name conf: /share redirects to $loc" || fail "$name conf: /share redirects to '$loc', expected /share/"
     docker exec "$NGX" nginx -c "/etc/nginx/$name.full.conf" -s stop >/dev/null 2>&1 || true
     sleep 1
 done
+
+# Every entry point is proven to answer only on the docker copy (security.sh): the bare-metal
+# copies must carry the very same allowlist line, one per file.
+copies=(docker/nginx.conf nginx.conf.example install.sh docs/INSTALL.md)
+for f in "${copies[@]}"; do
+    n="$(grep -c 'location ~ \^/share/(index|' "$ROOT/$f" || true)"
+    [ "$n" = 1 ] || fail "$f holds $n allowlist lines, expected 1"
+done
+allow_lines="$(for f in "${copies[@]}"; do grep -h 'location ~ \^/share/(index|' "$ROOT/$f" || true; done | sed 's/\\\$/$/g; s/^ *//')"
+distinct="$(printf '%s\n' "$allow_lines" | sort -u | grep -c . || true)"
+[ "$distinct" = 1 ] && ok "allowlist line identical in ${#copies[@]} files" \
+    || fail "allowlist line differs across ${copies[*]}: $distinct variants"
 
 # ============================================================================
 # install.sh prompts must read the terminal (curl | bash gives it the script as stdin)

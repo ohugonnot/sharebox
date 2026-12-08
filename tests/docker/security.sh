@@ -77,6 +77,50 @@ for p in tools/tmdb-worker.php tools/tmdb-backfill-rating.php cron/record_netspe
         *) fail "/share/$p returned $code, expected 403 or 404" ;;
     esac
 done
+# Only the allowlisted scripts are web entry points: every other .php of the app is an include.
+ENTRY_POINTS='^(index|admin|login|logout|ctrl|poster|api/(active_torrents|netspeed_history|quota|speed|sysinfo|torrent_stats))\.php$'
+checked=0
+while IFS= read -r f; do
+    f="${f#/app/}"
+    [[ "$f" =~ $ENTRY_POINTS ]] && continue
+    checked=$((checked + 1))
+    code="$(http_code "$BASE/share/$f")"
+    case "$code" in
+        403|404) ;;
+        *) fail "/share/$f returned $code, expected 403 or 404 (include-only file)" ;;
+    esac
+done < <(docker exec "$MAIN" find /app -name '*.php' -not -path '/app/vendor/*')
+[ "$checked" -ge 20 ] && ok "$checked include-only .php files all refused" || fail "only $checked include-only .php files found, expected at least 20"
+
+# Anonymous controls: the entry points still answer.
+expect_code() {
+    local want="$1" url="$2" got
+    got="$(http_code "$url")"
+    [ "$got" = "$want" ] && ok "anonymous $url = $got" || fail "anonymous $url returned $got, expected $want"
+}
+expect_code 200 "$BASE/share/login.php"
+expect_code 302 "$BASE/share/"
+expect_code 302 "$BASE/share/logout.php"
+expect_code 302 "$BASE/share/admin.php"
+expect_code 401 "$BASE/share/ctrl.php?cmd=status"
+expect_code 401 "$BASE/share/api/sysinfo.php"
+expect_code 401 "$BASE/share/api/active_torrents.php"
+expect_code 401 "$BASE/share/api/netspeed_history.php"
+expect_code 401 "$BASE/share/api/quota.php"
+expect_code 401 "$BASE/share/api/speed.php"
+expect_code 302 "$BASE/share/api/torrent_stats.php"
+# poster.php answers 404 itself for a missing file, like nginx would: only a real poster proves it runs.
+docker exec "$MAIN" sh -c 'mkdir -p /app/data/posters && printf x > /app/data/posters/ab12.jpg'
+expect_code 200 "$BASE/share/poster.php?f=ab12.jpg"
+
+# A redirect keeps the port the client used (absolute_redirect off).
+location="$(curl -sI --max-time 10 "$BASE/share" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')"
+if [ "$location" = /share/ ]; then
+    ok "/share redirects to a relative $location, so the port is kept"
+else
+    fail "/share redirects to '$location', the port is lost"
+fi
+
 if docker exec "$MAIN" test -e /app/tools/remux-recette/router.php; then
     fail "tools/remux-recette is shipped in the image (.dockerignore)"
 else
@@ -198,12 +242,23 @@ fi
 MEDIA="$(mktemp -d)"; TMPDIRS+=("$MEDIA")
 mkdir -p "$MEDIA/album"; echo one > "$MEDIA/album/a.txt"; echo two > "$MEDIA/album/b.txt"
 chmod -R a+rX "$MEDIA"
-start zip -e SHAREBOX_ADMIN_PASS=zip-test-pass-1 -v "$MEDIA:/media:ro"
+ZIP_PASS=zip-test-pass-1
+start zip -e "SHAREBOX_ADMIN_PASS=$ZIP_PASS" -v "$MEDIA:/media:ro"
 must_be_healthy "$CNAME"
 docker exec -u www-data "$CNAME" php -r '
     require "/app/db.php";
     get_db()->prepare("INSERT INTO links (token, path, type, name) VALUES (?, ?, ?, ?)")
         ->execute(["ziptest", "/media/album", "directory", "album"]);'
+# Logged-in controls (this container's password is not changed later).
+ZIPJAR="$MEDIA/jar"
+[ "$(http_code -c "$ZIPJAR" --data-urlencode 'username=admin' --data-urlencode "password=$ZIP_PASS" "http://127.0.0.1:$PORT/share/login.php")" = 302 ] \
+    || fail "zip container: login failed"
+for url in /share/ /share/api/sysinfo.php; do
+    code="$(http_code -b "$ZIPJAR" "http://127.0.0.1:$PORT$url")"
+    [ "$code" = 200 ] && ok "logged in $url = 200" || fail "logged in $url returned $code, expected 200"
+done
+code="$(http_code "http://127.0.0.1:$PORT/dl/ziptest")"
+[ "$code" = 200 ] && ok "/dl/<token> still served by download.php" || fail "/dl/ziptest returned $code, expected 200"
 ZIPFILE="$MEDIA/out.zip"
 curl -s --max-time 30 -o "$ZIPFILE" "http://127.0.0.1:$PORT/dl/ziptest?zip=1" || true
 if python3 -c '

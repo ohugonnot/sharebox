@@ -244,5 +244,5 @@ if [ "${SHAREBOX_DEMO_DATA:-}" = "true" ] && [ -n "${SHAREBOX_TMDB_API_KEY:-}" ]
     su -s /bin/sh www-data -c 'php /docker/demo-bootstrap.php "$_DEMO_MEDIA_DIR" >> /data/tmdb-worker.log 2>&1' &
 fi
 
-echo "ShareBox ready — admin: http://localhost/share"
+echo "ShareBox ready: http://<host>:<port>/share/ (the port you published, 8080 by default)"
 exec nginx -g 'daemon off;'
