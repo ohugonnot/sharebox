@@ -11,7 +11,7 @@ require_once __DIR__ . '/../functions.php';
  * announced, and that frame sits at "delay" in the output, so the player's offset (keyframe - delay) is true.
  * ffmpeg backs off 3/23 s from a seek target for demuxers without AVFMT_SEEK_TO_PTS (Matroska), which makes aiming
  * exactly at a keyframe land on the previous one: only these tests guard the margin. Run them on every ffmpeg that
- * ships with the app (host 7.1, Docker image 8.1: see tools/remux-recette/ffmpeg-container).
+ * ships with the app (host 7.1, Docker image 9.1).
  * Tiny files (160x90, 20 s); skipped without ffmpeg/libx264.
  */
 #[Group('ffmpeg')]
