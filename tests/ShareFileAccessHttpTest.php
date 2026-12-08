@@ -576,10 +576,14 @@ class ShareFileAccessHttpTest extends TestCase
     {
         $this->limitedFolder();
 
-        self::$app->request('HEAD', '/dl/zip-tok?p=album&zip=1');
+        $head = self::$app->request('HEAD', '/dl/zip-tok?p=album&zip=1');
 
         $this->assertSame(0, $this->downloadCount('zip-tok'));
-        $this->assertSame(200, self::$app->request('GET', '/dl/zip-tok?p=album&zip=1')['code']);
+        $get = self::$app->request('GET', '/dl/zip-tok?p=album&zip=1');
+        $this->assertSame(200, $get['code']);
+        foreach (['HEAD' => $head, 'GET' => $get] as $method => $response) {
+            $this->assertContains('Content-Disposition: attachment; filename="album.zip"', $response['headers'], "$method names the ZIP file");
+        }
     }
 
     public function testZipOfAnUnlimitedFolderLinkIsNotCounted(): void

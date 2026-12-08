@@ -471,8 +471,10 @@ if (is_dir($resolvedPath)) {
 
     // Mode ZIP : télécharger tout le dossier en un seul fichier
     if (isset($_GET['zip']) && $_GET['zip'] === '1') {
+        $safeZipName = preg_replace('/[\r\n\0]/', '', basename($resolvedPath) . '.zip');
         if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'HEAD') {
             header('Content-Type: application/zip');
+            header('Content-Disposition: attachment; filename="' . addcslashes($safeZipName, '"\\') . '"');
             exit;
         }
         stream_log('ZIP start | ' . basename($resolvedPath));
@@ -493,7 +495,6 @@ if (is_dir($resolvedPath)) {
             exit;
         }
 
-        $zipName = basename($resolvedPath) . '.zip';
         $parentDir = dirname($resolvedPath);
         $zipList = tempnam(sys_get_temp_dir(), 'sb_zip_');
         file_put_contents($zipList, implode("\n", $zipFiles) . "\n");
@@ -503,7 +504,6 @@ if (is_dir($resolvedPath)) {
         if ($link['max_downloads'] !== null) count_stream_download($db, $link, $token);
 
         header('Content-Type: application/zip');
-        $safeZipName = preg_replace('/[\r\n\0]/', '', $zipName);
         header('Content-Disposition: attachment; filename="' . addcslashes($safeZipName, '"\\') . '"');
         header('X-Accel-Buffering: no');
 
