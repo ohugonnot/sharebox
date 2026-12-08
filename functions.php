@@ -1248,7 +1248,7 @@ function buildFfmpegInputArgs(string $filePath, string $seekBefore = '', string 
     // interprète cette coupure comme un `ended` légitime.
     // ionice -n 0 : un stream actif prend le disque devant les rtorrent (prio 4) ; pas de
     // stream = pas de ffmpeg, les torrents gardent 100%. Le frein global, c'est adaptive-qos.
-    return 'timeout 14400 ionice -c 2 -n 0 nice -n 5 ffmpeg -nostdin' . $seekBefore . $hwFlags . $inputOpts . ' -thread_queue_size 512 -fflags +genpts+discardcorrupt -i ' . escapeshellarg($filePath);
+    return 'timeout 14400 ionice -c 2 -n 0 nice -n 5 ffmpeg -nostdin' . $seekBefore . $hwFlags . $inputOpts . ' -fflags +genpts+discardcorrupt -i ' . escapeshellarg($filePath);
 }
 
 /**
@@ -1582,7 +1582,7 @@ function buildRemuxCmd(string $path, int $audioTrack, bool $hasAudio, ?float $ss
     $audioIn = '';
     $aIn = 0;
     if ($hasAudio && $seek !== '' && $ssSec !== null && $ssSec > 0 && $audioSs !== null && $audioSs > 0) {
-        $audioIn = ' -ss ' . escapeshellarg(sprintf('%.3f', $audioSs)) . ' -thread_queue_size 512 -fflags +genpts+discardcorrupt -i ' . escapeshellarg($path);
+        $audioIn = ' -ss ' . escapeshellarg(sprintf('%.3f', $audioSs)) . ' -fflags +genpts+discardcorrupt -i ' . escapeshellarg($path);
         $aIn = 1;
         // Both inputs count from their own -ss; with the picture's first dts at (audioSs - ss) < 0 the muxer's make_zero
         // would push the sound by the same amount (measured: sound 216 ms late). Shifting the picture input by that

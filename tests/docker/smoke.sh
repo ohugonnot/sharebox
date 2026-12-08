@@ -109,7 +109,7 @@ docker logs "$CNAME" 2>&1 | grep -q 'too weak' || fail "weak-password container 
 ok "weak password refused (exit code $rc, 'too weak' logged)"
 
 # --- 6: demo data on empty media ---
-start demo -e SHAREBOX_DEMO_DATA=true -e SHAREBOX_ADMIN_PASS=smoke-test-pass-1
+start demo -e SHAREBOX_DEMO_DATA=true -e SHAREBOX_ADMIN_PASS=smoke-test-pass-1 -e SHAREBOX_STREAM_REMUX_MODE=on
 code=000
 for _ in $(seq 1 120); do
     code="$(http_code "http://127.0.0.1:$PORT/dl/browse")"
@@ -121,6 +121,38 @@ if [ "$code" != 200 ]; then
     fail "/dl/browse returned $code with SHAREBOX_DEMO_DATA=true, expected 200 within 120 s"
 fi
 ok "demo data on empty media: /dl/browse = 200"
+
+# --- 6b: streams are not empty (ffmpeg 9 rejects -thread_queue_size on an input) ---
+ok "$(docker exec "$CNAME" ffmpeg -version | head -1)"
+STREAM_TMP="$(mktemp)"; TMPDIRS+=("$STREAM_TMP")
+STREAM_URL="http://127.0.0.1:$PORT/dl/browse?p=Films/Inception.2010.1080p.BluRay.x264.mkv"
+
+stream_fail() {
+    docker exec "$CNAME" tail -5 /data/ffmpeg_errors.log >&2 || true
+    fail "$*"
+}
+
+# stream_ok LABEL QUERY: the answer must hold a video and an audio stream
+stream_ok() {
+    local label="$1" query="$2" code kinds
+    code="$(curl -s --max-time 120 -o "$STREAM_TMP" -w '%{http_code}' "$STREAM_URL&$query" || true)"
+    [ "$code" = 200 ] || stream_fail "$label returned $code, expected 200"
+    [ -s "$STREAM_TMP" ] || stream_fail "$label returned an empty body"
+    kinds="$(docker exec -i "$CNAME" ffprobe -v error -show_entries stream=codec_type -of csv=p=0 -i pipe:0 < "$STREAM_TMP" || true)"
+    grep -q video <<<"$kinds" && grep -q audio <<<"$kinds" || stream_fail "$label has no video+audio stream (got: ${kinds:-nothing})"
+    ok "$label: non-empty video+audio"
+}
+
+stream_ok "transcode" "stream=transcode&audio=0&quality=480"
+stream_ok "transcode with seek" "stream=transcode&audio=0&quality=480&start=4"
+stream_ok "remux" "stream=remux&audio=0"
+stream_ok "remux with seek (two inputs)" "stream=remux&audio=0&start=5"
+
+code="$(curl -s --max-time 120 -o "$STREAM_TMP" -w '%{http_code}' "$STREAM_URL&stream=hls&audio=0&quality=480" || true)"
+[ "$code" = 200 ] || stream_fail "hls playlist returned $code, expected 200"
+grep -q 'seg0\.ts' "$STREAM_TMP" || stream_fail "hls playlist has no seg0.ts line"
+ok "hls: playlist lists seg0.ts"
+stream_ok "hls first segment" "stream=hls&audio=0&quality=480&seg=seg0.ts"
 
 # --- 7: demo off on the same data volume must remove the stale browse link ---
 DEMO_VOL="$CNAME-data"

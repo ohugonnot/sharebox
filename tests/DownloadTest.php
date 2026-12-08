@@ -94,7 +94,7 @@ class DownloadTest extends TestCase
     {
         $result = buildFfmpegInputArgs('/path/to/file.mkv');
         $this->assertStringContainsString('ffmpeg', $result);
-        $this->assertStringContainsString('-thread_queue_size 512', $result);
+        $this->assertStringNotContainsString('-thread_queue_size', $result, 'ffmpeg 9 rejects -thread_queue_size before -i');
         $this->assertStringContainsString("'/path/to/file.mkv'", $result);
     }
 
