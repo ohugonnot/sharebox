@@ -18,7 +18,7 @@ import { test, expect, Page, BrowserContext } from '@playwright/test';
 // ---------------------------------------------------------------------------
 
 const isLocal = (): boolean => {
-  const url = process.env.SHAREBOX_TEST_URL ?? 'https://anime-sanctuary.net';
+  const url = process.env.SHAREBOX_TEST_URL ?? 'http://localhost:8080';
   return url.startsWith('http://localhost') || url.startsWith('http://127.0.0.1');
 };
 

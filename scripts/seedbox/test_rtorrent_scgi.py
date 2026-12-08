@@ -150,7 +150,7 @@ class TestMulticall(unittest.TestCase):
         """Parse correctement les valeurs <string>."""
         xml = self._xml_response(
             [('string', 'Les.Inseparables.2023')],
-            [('string', '/mnt/nvme-seedbox/ropixv2/downloads/Les.Inseparables.2023')],
+            [('string', '/mnt/nvme-seedbox/seedbox/downloads/Les.Inseparables.2023')],
         )
         with mock_scgi(xml):
             result = rtorrent_scgi.multicall([
@@ -159,7 +159,7 @@ class TestMulticall(unittest.TestCase):
             ])
         self.assertEqual(result, [
             'Les.Inseparables.2023',
-            '/mnt/nvme-seedbox/ropixv2/downloads/Les.Inseparables.2023',
+            '/mnt/nvme-seedbox/seedbox/downloads/Les.Inseparables.2023',
         ])
 
     def test_i8_integer_values(self):
@@ -180,10 +180,10 @@ class TestMulticall(unittest.TestCase):
         xml = self._xml_response(
             [('string', 'Torrent.A')],   # d.name torrent 1
             [('i8', '1')],               # d.complete torrent 1
-            [('string', '/mnt/nvme-seedbox/ropixv2/downloads/Torrent.A')],  # d.directory
+            [('string', '/mnt/nvme-seedbox/seedbox/downloads/Torrent.A')],  # d.directory
             [('string', 'Torrent.B')],   # d.name torrent 2
             [('i8', '0')],               # d.complete torrent 2
-            [('string', '/home/storage/users/ropixv2/downloads/Torrent.B')],
+            [('string', '/home/storage/users/seedbox/downloads/Torrent.B')],
         )
         with mock_scgi(xml):
             result = rtorrent_scgi.multicall([
