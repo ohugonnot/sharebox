@@ -3,6 +3,8 @@ set -e
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 MEDIA_DIR="${SHAREBOX_MEDIA_DIR:-/media/}"
+# Private mode appends the user name to BASE_PATH, so it must end with one slash
+MEDIA_DIR="$(printf '%s' "$MEDIA_DIR" | sed 's:/*$::')/"
 ADMIN_USER="${SHAREBOX_ADMIN_USER:-admin}"
 ADMIN_PASS="${SHAREBOX_ADMIN_PASS:-}"
 MAX_CONCURRENT="${SHAREBOX_STREAM_MAX_CONCURRENT:-4}"

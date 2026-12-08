@@ -44,6 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Seedbox: the admin panel and `scripts/sudoers-sharebox` now target the `rtorrent@<user>` service** (they pointed at `qbittorrent@<user>`, which does not exist on a seedbox running rTorrent). Install `sharebox-rtorrent` and re-deploy the sudoers file (see the Security entry above).
 - **Deleting a user also deletes the share links they created.** The links used to stay valid after the account was gone.
 - The admin panel's delete-user dialog says that the user's share links are deleted too.
+- **Docker: `SHAREBOX_MEDIA_DIR` without a trailing slash works.** `/media` gave `/mediabob/` for a private user; the entrypoint now adds the slash.
 
 ## [5.2.0] - 2026-12-07
 
