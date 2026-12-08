@@ -42,6 +42,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - **Empty video streams with ffmpeg 9.** ffmpeg 9.1 only accepts `-thread_queue_size` on an output, so every transcode, HLS and remux command failed on the input ("Error opening input files") and the player got an empty body (HLS: 504). The option is gone from the input side; the output is unchanged on ffmpeg 7.1 and 8.1. The Docker image now pins `php:8.3-fpm-alpine3.25` (ffmpeg 9.1) instead of the floating tag, and `tests/docker/smoke.sh` checks that every stream kind returns video and sound.
 - **Seedbox: the admin panel and `scripts/sudoers-sharebox` now target the `rtorrent@<user>` service** (they pointed at `qbittorrent@<user>`, which does not exist on a seedbox running rTorrent). Install `sharebox-rtorrent` and re-deploy the sudoers file (see the Security entry above).
+- **Deleting a user also deletes the share links they created.** The links used to stay valid after the account was gone.
+- The admin panel's delete-user dialog says that the user's share links are deleted too.
 
 ## [5.2.0] - 2026-12-07
 

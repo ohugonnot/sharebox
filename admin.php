@@ -246,6 +246,7 @@ if ($action !== '') {
                 }
 
                 // Remove from ShareBox DB
+                $db->prepare("DELETE FROM links WHERE created_by = ?")->execute([$user['username']]);
                 $db->prepare("DELETE FROM users WHERE id = ?")->execute([$userId]);
 
                 log_activity('admin_delete_user', $_SESSION['sharebox_user'] ?? null, $_SERVER['REMOTE_ADDR'] ?? null, $user['username']);
@@ -1358,7 +1359,7 @@ if ($action !== '') {
         <div class="modal-title">Supprimer l'utilisateur</div>
         <input type="hidden" id="delete-id">
         <p style="font-size:.88rem;color:var(--text);margin-bottom:1rem">
-            Supprimer <strong id="delete-username-label"></strong> ?
+            Supprimer <strong id="delete-username-label"></strong> ? Ses liens de partage seront supprimés aussi.
         </p>
         <label style="display:flex;align-items:center;gap:.5rem;font-size:.82rem;color:var(--red);cursor:pointer">
             <input type="checkbox" id="delete-data-check">

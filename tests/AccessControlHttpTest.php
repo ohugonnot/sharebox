@@ -431,6 +431,22 @@ class AccessControlHttpTest extends TestCase
         $this->assertSame(3, substr_count($argv, "/usr/local/bin/sharebox-rtorrent\nis-active\n"));
         $this->assertStringContainsString("is-active\nbob\n", $argv);
         $this->assertStringNotContainsString('systemctl', $argv);
+    }
+
+    public function testDeletingAUserDeletesTheirShareLinksOnly(): void
+    {
+        [$cookie, $csrf] = $this->session('boss');
+        $bobId = (int)self::$app->db()->query("SELECT id FROM users WHERE username = 'bob'")->fetchColumn();
+        $insert = self::$app->db()->prepare("INSERT INTO links (token, path, type, name, created_by) VALUES (?, '/x', 'folder', 'x', ?)");
+        foreach ([['tok-bob', 'bob'], ['tok-alice', 'alice'], ['tok-none', null]] as $row) $insert->execute($row);
+
+        $r = self::$app->postJson('/admin.php?action=delete_user', ['csrf_token' => $csrf, 'id' => $bobId], $cookie);
+
+        $this->assertTrue(json_decode($r['body'], true)['ok'] ?? false, $r['body']);
+        $tokens = self::$app->db()->query("SELECT token FROM links ORDER BY token")->fetchAll(\PDO::FETCH_COLUMN);
+        $this->assertSame(['tok-alice', 'tok-none'], $tokens);
+    }
+
     public function testSeedboxWrapperFailureIsShownAndNothingIsChanged(): void
     {
         [$cookie, $csrf, $bobId] = $this->seedboxAdmin(3);
