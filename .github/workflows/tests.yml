@@ -31,7 +31,10 @@ jobs:
           node-version: '22'
 
       - name: ESLint
-        run: npx --yes eslint@9 || true
+        run: npx --yes eslint@9.39.5
+
+      - name: Node unit tests
+        run: node --test tests/unit/*.test.js
 
       - name: Composer audit
         run: |

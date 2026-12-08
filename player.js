@@ -1680,8 +1680,8 @@ function plog(tag, msg, data) {
             if (now - cwLastSave < 4000) return; // throttle: at most once per 4s
             cwLastSave = now;
             try {
-                var items = JSON.parse(localStorage.getItem(CW_KEY) || '[]');
-                var playUrl = base + '?' + (PLAYER_CONFIG.pp || '') + 'play=1';
+                items = JSON.parse(localStorage.getItem(CW_KEY) || '[]');
+                playUrl = base + '?' + (PLAYER_CONFIG.pp || '') + 'play=1';
                 var current = {
                     path: playUrl,
                     filename: originalTitle || document.title,
