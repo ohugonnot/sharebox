@@ -1,4 +1,4 @@
 # /etc/sudoers.d/sharebox
-# Allows www-data (PHP) to manage seedbox users and their qBittorrent services.
-# No bare htpasswd (it can write any file as root) and no systemctl status (it opens a pager).
-www-data ALL=(root) NOPASSWD: /usr/local/bin/seedbox-adduser, /usr/local/bin/seedbox-deluser, /usr/local/bin/sharebox-setpass, /usr/bin/systemctl restart qbittorrent@*, /usr/bin/systemctl stop qbittorrent@*, /usr/bin/systemctl is-active qbittorrent@*
+# Allows www-data (PHP) to manage seedbox users and their rTorrent services.
+# No bare htpasswd (it can write any file as root) and no systemctl entry: a * in sudoers matches spaces, so it lets extra units and options through.
+www-data ALL=(root) NOPASSWD: /usr/local/bin/seedbox-adduser, /usr/local/bin/seedbox-deluser, /usr/local/bin/sharebox-setpass, /usr/local/bin/sharebox-rtorrent

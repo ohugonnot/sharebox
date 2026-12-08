@@ -70,8 +70,8 @@ if ($action !== '') {
 
                 foreach ($users as &$u) {
                     if ($seedboxMode) {
-                        $svc = escapeshellarg("qbittorrent@{$u['username']}");
-                        exec("sudo /usr/bin/systemctl is-active {$svc} 2>&1", $out, $code);
+                        $svc = escapeshellarg($u['username']);
+                        exec("sudo /usr/local/bin/sharebox-rtorrent is-active {$svc} 2>&1", $out, $code);
                         $u['rtorrent_status'] = trim(implode('', $out));
                         $u['has_system_user'] = posix_getpwnam($u['username']) !== false;
                         unset($out);
@@ -258,12 +258,12 @@ if ($action !== '') {
                     echo json_encode(['error' => 'Username manquant']);
                     break;
                 }
-                $svcName = escapeshellarg("qbittorrent@{$username}");
-                exec("sudo /usr/bin/systemctl restart {$svcName} 2>&1", $out, $code);
+                $svcName = escapeshellarg($username);
+                exec("sudo /usr/local/bin/sharebox-rtorrent restart {$svcName} 2>&1", $out, $code);
                 sleep(2);
-                exec("sudo /usr/bin/systemctl is-active {$svcName} 2>&1", $statusOut);
+                exec("sudo /usr/local/bin/sharebox-rtorrent is-active {$svcName} 2>&1", $statusOut);
                 $status = trim(implode('', $statusOut));
-                echo json_encode(['ok' => $code === 0, 'status' => $status, 'message' => "qbittorrent@{$username}: {$status}"]);
+                echo json_encode(['ok' => $code === 0, 'status' => $status, 'message' => "rtorrent@{$username}: {$status}"]);
                 break;
 
             case 'stop_rtorrent':
@@ -272,9 +272,9 @@ if ($action !== '') {
                     echo json_encode(['error' => 'Username manquant']);
                     break;
                 }
-                $svcName = escapeshellarg("qbittorrent@{$username}");
-                exec("sudo /usr/bin/systemctl stop {$svcName} 2>&1", $out, $code);
-                echo json_encode(['ok' => true, 'status' => 'inactive', 'message' => "qbittorrent@{$username} arrêté"]);
+                $svcName = escapeshellarg($username);
+                exec("sudo /usr/local/bin/sharebox-rtorrent stop {$svcName} 2>&1", $out, $code);
+                echo json_encode(['ok' => true, 'status' => 'inactive', 'message' => "rtorrent@{$username} arrêté"]);
                 break;
 
             case 'tmdb_status':
@@ -1087,7 +1087,7 @@ if ($action !== '') {
     <div id="tab-utilisateurs" class="tab-panel active">
         <div class="card">
             <div class="card-header">
-                <div class="card-title">Utilisateurs<?= $seedboxMode ? ' <span style="font-weight:400;color:var(--text-dim);font-size:.75rem">(qBittorrent + SFTP)</span>' : '' ?></div>
+                <div class="card-title">Utilisateurs<?= $seedboxMode ? ' <span style="font-weight:400;color:var(--text-dim);font-size:.75rem">(rTorrent + SFTP)</span>' : '' ?></div>
                 <button class="btn btn-accent" onclick="openCreateModal()">+ Nouvel utilisateur</button>
             </div>
             <div id="user-table-wrap">
@@ -1430,7 +1430,7 @@ async function loadUsers() {
 
     let html = '<table class="user-table"><thead><tr>';
     html += '<th>Utilisateur</th><th class="col-role">Rôle</th>';
-    if (sbMode) html += '<th class="col-torrent">qBittorrent</th>';
+    if (sbMode) html += '<th class="col-torrent">rTorrent</th>';
     html += '<th class="col-disk">Disque</th><th class="col-date">Créé le</th><th>Actions</th>';
     html += '</tr></thead><tbody>';
 
@@ -1574,9 +1574,9 @@ async function deleteUser() {
     loadUsers();
 }
 
-// ── qBittorrent control ──
+// ── rTorrent control ──
 async function restartRtorrent(username) {
-    toast('Redémarrage de qbittorrent@' + username + '...');
+    toast('Redémarrage de rtorrent@' + username + '...');
     const res = await api('restart_rtorrent', { username });
     if (res.error) { toast(res.error, false); return; }
     toast(res.message, res.status === 'active');

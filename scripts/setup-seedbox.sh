@@ -50,12 +50,13 @@ for script in kick-slow-peers stop-public-torrents check-dead-trackers rtorrent-
 done
 chmod +x "${SEEDBOX_DIR}/rtorrent_scgi.py"
 
-# 3. Scripts admin (seedbox-adduser / seedbox-deluser / sharebox-setpass)
+# 3. Scripts admin (seedbox-adduser / seedbox-deluser / sharebox-setpass / sharebox-rtorrent)
 echo "[3/9] Installation des scripts admin..."
 cp "$SCRIPT_DIR/seedbox-adduser" /usr/local/bin/seedbox-adduser
 cp "$SCRIPT_DIR/sharebox-setpass" /usr/local/bin/sharebox-setpass
+cp "$SCRIPT_DIR/sharebox-rtorrent" /usr/local/bin/sharebox-rtorrent
 cp "$SCRIPT_DIR/seedbox-deluser" /usr/local/bin/seedbox-deluser 2>/dev/null || true
-chmod +x /usr/local/bin/seedbox-adduser /usr/local/bin/sharebox-setpass
+chmod +x /usr/local/bin/seedbox-adduser /usr/local/bin/sharebox-setpass /usr/local/bin/sharebox-rtorrent
 [ -f /usr/local/bin/seedbox-deluser ] && chmod +x /usr/local/bin/seedbox-deluser
 
 # 4. Sudoers + tmpfiles
@@ -69,7 +70,7 @@ cp "$SCRIPT_DIR/rtorrent.tmpfiles" /etc/tmpfiles.d/rtorrent.conf
 mkdir -p /var/run/rtorrent
 groupadd -f seedbox
 chown root:seedbox /var/run/rtorrent
-chmod 775 /var/run/rtorrent
+chmod 1775 /var/run/rtorrent
 
 # 5. Configs systeme (sysctl, udev, irq-affinity)
 echo "[5/9] Deploiement des configs systeme..."

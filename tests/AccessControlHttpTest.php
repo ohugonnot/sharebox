@@ -398,6 +398,39 @@ class AccessControlHttpTest extends TestCase
         $this->assertTrue(password_verify('new-bob-pass', $hash));
     }
 
+    }
+
+    public function testSeedboxStopGoesThroughTheRtorrentWrapper(): void
+    {
+        [$cookie, $csrf] = $this->seedboxAdmin(0);
+
+        self::$app->postJson('/admin.php?action=stop_rtorrent', ['csrf_token' => $csrf, 'username' => 'bob'], $cookie);
+
+        $this->assertSame("/usr/local/bin/sharebox-rtorrent\nstop\nbob\n", file_get_contents(self::$stubDir . '/argv'));
+    }
+
+    public function testSeedboxRestartGoesThroughTheRtorrentWrapperThenAsksTheStatus(): void
+    {
+        [$cookie, $csrf] = $this->seedboxAdmin(0);
+
+        self::$app->postJson('/admin.php?action=restart_rtorrent', ['csrf_token' => $csrf, 'username' => 'bob'], $cookie);
+
+        $this->assertSame(
+            "/usr/local/bin/sharebox-rtorrent\nrestart\nbob\n/usr/local/bin/sharebox-rtorrent\nis-active\nbob\n",
+            file_get_contents(self::$stubDir . '/argv')
+        );
+    }
+
+    public function testSeedboxUserListAsksTheStatusOfEveryUserThroughTheWrapper(): void
+    {
+        [$cookie] = $this->seedboxAdmin(0);
+
+        self::$app->request('GET', '/admin.php?action=list_users', ['Cookie' => $cookie]);
+
+        $argv = file_get_contents(self::$stubDir . '/argv');
+        $this->assertSame(3, substr_count($argv, "/usr/local/bin/sharebox-rtorrent\nis-active\n"));
+        $this->assertStringContainsString("is-active\nbob\n", $argv);
+        $this->assertStringNotContainsString('systemctl', $argv);
     public function testSeedboxWrapperFailureIsShownAndNothingIsChanged(): void
     {
         [$cookie, $csrf, $bobId] = $this->seedboxAdmin(3);

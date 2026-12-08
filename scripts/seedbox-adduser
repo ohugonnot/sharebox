@@ -120,7 +120,7 @@ Group=${USERNAME}
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStartPre=/bin/bash -c 'rm -f ${RTORRENT_SOCK}'
 ExecStart=/usr/local/bin/rtorrent -n -o import=${USER_DIR}/.rtorrent.rc
-ExecStartPost=+/bin/bash -c 'sleep 1 && chown ${USERNAME}:www-data ${RTORRENT_SOCK} && chmod 770 ${RTORRENT_SOCK}'
+ExecStartPost=/bin/bash -c 'sleep 1 && chgrp www-data ${RTORRENT_SOCK} && chmod 770 ${RTORRENT_SOCK}'
 ExecStop=/bin/bash -c 'kill -s INT \$MAINPID'
 Restart=on-failure
 RestartSec=10

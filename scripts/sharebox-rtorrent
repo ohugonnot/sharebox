@@ -1,0 +1,34 @@
+#!/bin/bash
+# Restart, stop or query the rTorrent service of one seedbox user.
+# Run by www-data through sudo, so everything it receives is untrusted:
+# the verb comes from a fixed list and the user name is validated.
+# A sudoers "systemctl restart rtorrent@*" would let extra words through (the * matches spaces).
+# Exit codes: 64 bad usage, otherwise the exit code of systemctl.
+
+set -e
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+if [ "$EUID" -ne 0 ]; then
+    echo "Ce script doit être lancé en root." >&2
+    exit 1
+fi
+
+if [ "$#" -ne 2 ]; then
+    echo "Usage: sharebox-rtorrent <restart|stop|is-active> <username>" >&2
+    exit 64
+fi
+
+VERB="$1"
+USERNAME="$2"
+case "$VERB" in
+    restart|stop|is-active) ;;
+    *) echo "Error: invalid verb." >&2; exit 64 ;;
+esac
+
+if ! [[ "$USERNAME" =~ ^[a-z0-9_][a-z0-9_-]{1,31}$ ]]; then
+    echo "Error: invalid user name." >&2
+    exit 64
+fi
+
+exec /usr/bin/systemctl "$VERB" "rtorrent@${USERNAME}.service"

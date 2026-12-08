@@ -22,7 +22,7 @@ cleanup() {
 trap cleanup EXIT
 
 # --- syntax of every shipped script ---
-for f in install.sh scripts/seedbox-adduser scripts/seedbox-deluser scripts/sharebox-setpass scripts/setup-seedbox.sh \
+for f in install.sh scripts/seedbox-adduser scripts/seedbox-deluser scripts/sharebox-setpass scripts/sharebox-rtorrent scripts/setup-seedbox.sh \
          docker/entrypoint.sh docker/entrypoint-nvidia.sh; do
     if [ ! -f "$ROOT/$f" ]; then fail "$f is missing"; continue; fi
     bash -n "$ROOT/$f" 2>/dev/null && ok "bash -n $f" || fail "bash -n $f"
@@ -41,13 +41,18 @@ box sh -c 'getent group www-data >/dev/null || addgroup -g 82 www-data; adduser 
 as_www() { docker exec -i -u www-data "$BOX" "$@"; }
 
 # systemctl is not in alpine: a stub that only records what was asked of it.
-box sh -c 'printf "#!/bin/sh\necho \"systemctl \$*\"\n" > /usr/bin/systemctl; chmod +x /usr/bin/systemctl'
+box sh -c 'printf "#!/bin/sh\necho \"systemctl \$*\"\ncase \"\$*\" in *rtorrent@failing.service*) exit 3 ;; esac\n" > /usr/bin/systemctl; chmod +x /usr/bin/systemctl'
 box sh -c 'mkdir -p /etc/nginx /usr/local/bin; touch /etc/nginx/.htpasswd; htpasswd -b /etc/nginx/.htpasswd bob oldpass 2>/dev/null'
 
 if [ -f "$ROOT/scripts/sharebox-setpass" ]; then
     box sh -c 'cp /repo/scripts/sharebox-setpass /usr/local/bin/sharebox-setpass && chmod 755 /usr/local/bin/sharebox-setpass'
 else
     fail "scripts/sharebox-setpass does not exist"
+fi
+if [ -f "$ROOT/scripts/sharebox-rtorrent" ]; then
+    box sh -c 'cp /repo/scripts/sharebox-rtorrent /usr/local/bin/sharebox-rtorrent && chmod 755 /usr/local/bin/sharebox-rtorrent'
+else
+    fail "scripts/sharebox-rtorrent does not exist"
 fi
 box sh -c 'cp /repo/scripts/seedbox-adduser /usr/local/bin/seedbox-adduser; cp /repo/scripts/seedbox-deluser /usr/local/bin/seedbox-deluser; chmod 755 /usr/local/bin/seedbox-*'
 box sh -c 'cp /repo/scripts/sudoers-sharebox /etc/sudoers.d/sharebox && chmod 440 /etc/sudoers.d/sharebox'
@@ -64,15 +69,42 @@ fi
 if [ "$(as_www sudo -n id -u 2>/dev/null || true)" = 0 ]; then fail "www-data can run any command as root"; else ok "www-data has no general root"; fi
 box rm -f /etc/sudoers.d/zz
 
-# What the web app really calls must still work, and nothing wider.
-as_www sudo -n /usr/bin/systemctl restart qbittorrent@bob >/dev/null 2>&1 && ok "sudo systemctl restart qbittorrent@bob allowed" || fail "sudo systemctl restart qbittorrent@bob refused"
-as_www sudo -n /usr/bin/systemctl is-active qbittorrent@bob >/dev/null 2>&1 && ok "sudo systemctl is-active qbittorrent@bob allowed" || fail "sudo systemctl is-active qbittorrent@bob refused"
-as_www sudo -n /usr/bin/systemctl stop qbittorrent@bob >/dev/null 2>&1 && ok "sudo systemctl stop qbittorrent@bob allowed" || fail "sudo systemctl stop qbittorrent@bob refused"
-# status opens a pager (root shell with !sh); start is not used by the app.
-for verb in status start; do
-    as_www sudo -n /usr/bin/systemctl "$verb" qbittorrent@bob >/dev/null 2>&1 && fail "sudo systemctl $verb is allowed" || ok "sudo systemctl $verb refused"
+# What the web app really calls goes through sharebox-rtorrent, and nothing wider:
+# a sudoers "*" matches spaces, so a systemctl entry would let extra units and options through.
+rt_out() { as_www sudo -n /usr/local/bin/sharebox-rtorrent "$@" 2>/dev/null || echo "refused"; }
+for verb in restart stop is-active; do
+    [ "$(rt_out "$verb" bob)" = "systemctl $verb rtorrent@bob.service" ] && ok "sharebox-rtorrent $verb bob runs systemctl $verb rtorrent@bob.service" || fail "sharebox-rtorrent $verb bob: got '$(rt_out "$verb" bob)'"
 done
-as_www sudo -n /usr/bin/systemctl restart sshd >/dev/null 2>&1 && fail "sudo systemctl restart sshd is allowed" || ok "sudo systemctl restart sshd refused"
+# The admin panel builds "ok" from this exit code: the wrapper must hand systemctl's code and output back.
+out="$(as_www sudo -n /usr/local/bin/sharebox-rtorrent restart failing 2>&1)" && rc=0 || rc=$?
+[ "$rc" = 3 ] && [ "$out" = "systemctl restart rtorrent@failing.service" ] && ok "sharebox-rtorrent passes systemctl's exit code and output through" || fail "sharebox-rtorrent: exit $rc, output '$out' (expected 3 and the systemctl line)"
+reject_rt() { # description, args...
+    local desc="$1"; shift
+    [ "$(rt_out "$@")" = refused ] && ok "sharebox-rtorrent refuses $desc" || fail "sharebox-rtorrent accepted $desc: $(rt_out "$@")"
+}
+reject_rt "a bad verb (status)" status bob
+reject_rt "a bad verb (start)" start bob
+reject_rt "a user with a space" stop 'bob sshd'
+reject_rt "a leading dash" stop '--host=a'
+reject_rt "an uppercase user" stop Bob
+reject_rt "a slash in the user" stop '../bob'
+for bad in "status bob" "stop Bob" "stop bob sshd"; do
+    # shellcheck disable=SC2086
+    box /usr/local/bin/sharebox-rtorrent $bad >/dev/null 2>&1 && rc=0 || rc=$?
+    [ "$rc" = 64 ] && ok "sharebox-rtorrent $bad exits 64 as root" || fail "sharebox-rtorrent $bad exited $rc, expected 64"
+done
+reject_rt "an extra argument" stop bob sshd
+reject_rt "no user" stop
+for cmd in "stop rtorrent@bob sshd" "restart rtorrent@x --host=a" "restart sshd" "status rtorrent@bob" "start rtorrent@bob"; do
+    # shellcheck disable=SC2086
+    as_www sudo -n /usr/bin/systemctl $cmd >/dev/null 2>&1 && fail "sudo systemctl $cmd is allowed" || ok "sudo systemctl $cmd refused"
+done
+
+# Every root-run helper the sudoers file names must be installed by setup-seedbox.sh and by the changelog's upgrade command.
+for helper in $(grep -o '/usr/local/bin/[a-z-]*' "$ROOT/scripts/sudoers-sharebox" | sort -u | sed 's|.*/||'); do
+    grep -q "cp \"\$SCRIPT_DIR/$helper\"" "$ROOT/scripts/setup-seedbox.sh" && ok "setup-seedbox.sh installs $helper" || fail "setup-seedbox.sh does not install $helper (named in sudoers-sharebox)"
+    grep -Eq "cp (scripts/[a-z-]+ )*scripts/$helper " "$ROOT/CHANGELOG.md" && ok "CHANGELOG upgrade command installs $helper" || fail "CHANGELOG upgrade command does not install $helper"
+done
 
 # --- sharebox-setpass ---
 htp_sum() { box sh -c 'sha256sum /etc/nginx/.htpasswd | cut -d" " -f1'; }
@@ -133,6 +165,37 @@ if box id alice >/dev/null 2>&1 && verifies alice 'Pa:ss w0rd!'; then
 else
     fail "seedbox-adduser no longer creates a normal user (id / htpasswd check failed)"
 fi
+
+# --- the rtorrent socket fix-up runs in /var/run/rtorrent, which every seedbox user can write ---
+# The dir is built as setup-seedbox.sh does. alice swaps her socket for a symlink to /etc/shadow
+# while the unit's ExecStartPost body waits; that body must not give her the file.
+box sh -c 'rm -rf /var/run/rtorrent; mkdir -p /var/run/rtorrent; chown root:seedbox /var/run/rtorrent'
+box sh -c "$(grep -E '^chmod [0-9]+ /var/run/rtorrent$' "$ROOT/scripts/setup-seedbox.sh")"
+shadow_before="$(box stat -c '%U:%G %a' /etc/shadow)"
+post="$(box sed -n 's/^ExecStartPost=//p' /etc/systemd/system/rtorrent@alice.service)"
+box sh -c 'su -s /bin/sh alice -c "ln -s /etc/shadow /var/run/rtorrent/alice.sock"'
+# A leading + makes systemd run the line as root, otherwise as the unit's User=.
+case "$post" in
+    +*) box sh -c "${post#+}" >/dev/null 2>&1 || true ;;
+    *)  box su -s /bin/sh alice -c "$post" >/dev/null 2>&1 || true ;;
+esac
+[ "$(box stat -c '%U:%G %a' /etc/shadow)" = "$shadow_before" ] \
+    && ok "rtorrent socket fix-up leaves a symlinked target alone" \
+    || fail "rtorrent socket fix-up changed /etc/shadow ($shadow_before -> $(box stat -c '%U:%G %a' /etc/shadow))"
+box sh -c 'touch /var/run/rtorrent/other.sock; chown root:root /var/run/rtorrent/other.sock'
+box su -s /bin/sh alice -c 'rm -f /var/run/rtorrent/other.sock' >/dev/null 2>&1 || true
+box test -e /var/run/rtorrent/other.sock && ok "a seedbox user cannot delete another one's socket (sticky dir)" || fail "alice deleted a socket she does not own: /var/run/rtorrent is not sticky"
+grep -qE '^d /var/run/rtorrent 1775 ' "$ROOT/scripts/rtorrent.tmpfiles" && ok "rtorrent.tmpfiles makes the socket dir sticky" || fail "rtorrent.tmpfiles does not make /var/run/rtorrent 1775"
+# The normal case: rtorrent made its socket, the body hands it to group www-data and keeps it 770.
+box rm -f /var/run/rtorrent/alice.sock
+box su -s /bin/sh alice -c 'touch /var/run/rtorrent/alice.sock'
+box su -s /bin/sh alice -c "${post#+}" >/dev/null 2>&1 || true
+[ "$(box stat -c '%G %a' /var/run/rtorrent/alice.sock)" = "www-data 770" ] \
+    && ok "rtorrent socket fix-up hands the user's own socket to www-data (770)" \
+    || fail "rtorrent socket fix-up left alice.sock as $(box stat -c '%G %a' /var/run/rtorrent/alice.sock), expected www-data 770"
+box su -s /bin/sh alice -c 'rm -f /var/run/rtorrent/alice.sock' >/dev/null 2>&1 || true
+box test -e /var/run/rtorrent/alice.sock && fail "alice cannot remove her own socket in the sticky dir" || ok "a seedbox user can remove her own socket in the sticky dir"
+box rm -f /var/run/rtorrent/alice.sock /var/run/rtorrent/other.sock
 
 # --- seedbox-deluser: only accounts made by seedbox-adduser, through the shipped sudoers ---
 box sh -c 'htpasswd -b /etc/nginx/.htpasswd root rootpw; htpasswd -b /etc/nginx/.htpasswd www-data wwwpw' >/dev/null 2>&1
