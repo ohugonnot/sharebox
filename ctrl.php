@@ -36,6 +36,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 }
+/** Root of the tree the user may browse and share: a private user is boxed in their own folder. */
+function user_browse_base(): string {
+    if (($_SESSION['sharebox_role'] ?? '') !== 'admin'
+        && (int)($_SESSION['sharebox_private'] ?? 0) === 1) {
+        return BASE_PATH . ($_SESSION['sharebox_user'] ?? '') . '/';
+    }
+    return BASE_PATH;
+}
+
+/** Real path of $relPath under the user's root, or null when it leaves that root. */
+function resolve_user_path(string $relPath): ?string {
+    // is_path_within() accepts NVME_PATH: a '..' hop out of the root would land there.
+    // realpath() throws on a NUL byte.
+    if (preg_match('#(^|/)\.\.(/|$)#', $relPath) || str_contains($relPath, "\0")) return null;
+    clearstatcache(true); // the realpath cache would keep the pre-swap target of a folder swapped for a symlink
+    $fullPath = realpath(user_browse_base() . $relPath);
+    return is_path_within($fullPath, user_browse_base()) ? $fullPath : null;
+}
+
 /**
  * CPU% moyen depuis le lancement du process (single-pass, non-bloquant).
  * Retourne null si le PID est invalide ou illisible.
@@ -72,16 +91,9 @@ try {
         case 'browse':
             $relPath = $_GET['path'] ?? '';
 
-            // Private users are restricted to their own subfolder
-            $browseBase = BASE_PATH;
-            if (($_SESSION['sharebox_role'] ?? '') !== 'admin'
-                && (int)($_SESSION['sharebox_private'] ?? 0) === 1) {
-                $browseBase = BASE_PATH . ($_SESSION['sharebox_user'] ?? '') . '/';
-            }
+            $fullPath = resolve_user_path($relPath);
 
-            $fullPath = realpath($browseBase . $relPath);
-
-            if (!is_path_within($fullPath, $browseBase)) {
+            if ($fullPath === null) {
                 http_response_code(403);
                 echo json_encode(['error' => 'Chemin interdit']);
                 exit;
@@ -133,9 +145,9 @@ try {
             $password = $input['password'] ?? '';
             $expiresHours = $input['expires'] ?? null;
 
-            $fullPath = realpath(BASE_PATH . $relPath);
+            $fullPath = resolve_user_path($relPath);
 
-            if (!is_path_within($fullPath, BASE_PATH)) {
+            if ($fullPath === null) {
                 http_response_code(403);
                 echo json_encode(['error' => 'Chemin interdit']);
                 exit;
@@ -269,6 +281,13 @@ try {
                 exit;
             }
 
+            if (($_SESSION['sharebox_role'] ?? '') !== 'admin'
+                && ($link['created_by'] === null || $link['created_by'] !== ($_SESSION['sharebox_user'] ?? ''))) {
+                http_response_code(403);
+                echo json_encode(['error' => 'Vous ne pouvez envoyer que vos propres liens']);
+                exit;
+            }
+
             // Construire l'URL complète
             $host = preg_replace('/[^a-z0-9.\-:]/i', '', $_SERVER['HTTP_HOST'] ?? 'localhost');
             $proto = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
@@ -314,13 +333,20 @@ try {
                 echo json_encode(['error' => 'Non authentifié']);
                 exit;
             }
-            echo json_encode(change_password_for_user(
+            $result = change_password_for_user(
                 get_db(),
                 $username,
                 $input['current_password'] ?? '',
                 $input['new_password'] ?? '',
                 $input['confirm_password'] ?? ''
-            ));
+            );
+            if (isset($result['ok'])) {
+                // The new hash would close this very session at the next request.
+                $ownRow = get_db()->prepare("SELECT * FROM users WHERE username = ?");
+                $ownRow->execute([$username]);
+                auth_set_session($ownRow->fetch());
+            }
+            echo json_encode($result);
             break;
 
         /**
@@ -375,8 +401,9 @@ try {
                 echo json_encode(['error' => 'missing params']);
                 break;
             }
-            $realPath = realpath($path);
-            if (!$realPath || !is_path_within($realPath, BASE_PATH)) {
+            clearstatcache(true); // same realpath cache as resolve_user_path()
+            $realPath = str_contains($path, "\0") ? false : realpath($path); // realpath() throws on a NUL byte
+            if (!$realPath || !is_path_within($realPath, user_browse_base())) {
                 http_response_code(404);
                 echo json_encode(['error' => 'file not found']);
                 break;
@@ -477,11 +504,7 @@ try {
                 exit;
             }
 
-            $searchBase = BASE_PATH;
-            if (($_SESSION['sharebox_role'] ?? '') !== 'admin'
-                && (int)($_SESSION['sharebox_private'] ?? 0) === 1) {
-                $searchBase = BASE_PATH . ($_SESSION['sharebox_user'] ?? '') . '/';
-            }
+            $searchBase = user_browse_base();
 
             $words = array_values(array_filter(array_map('trim', explode(' ', $q))));
             if (count($words) > 10) $words = array_slice($words, 0, 10);

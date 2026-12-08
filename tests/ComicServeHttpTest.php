@@ -53,12 +53,13 @@ class ComicServeHttpTest extends TestCase
 
         $db = self::$work . '/db.sqlite';
         $download = realpath(__DIR__ . '/../download.php');
-        $vars = var_export(['db' => $db, 'download' => $download], true);
+        $vars = var_export(['db' => $db, 'download' => $download, 'base' => self::$work . '/'], true);
         file_put_contents(self::$work . '/router.php', <<<PHP
         <?php
         \$c = $vars;
         ini_set('display_errors', '0');
         define('DB_PATH', \$c['db']);
+        define('BASE_PATH', \$c['base']);
         define('XACCEL_PREFIX', '');
         define('STREAM_LOG', false);
         define('SHAREBOX_BROWSE_ENTRY', true);

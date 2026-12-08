@@ -52,9 +52,16 @@ class SlugTest extends TestCase
     {
         $longName = str_repeat('abcdefghij', 10) . '.mkv';
         $slug = $this->slug($longName);
-        // Le body (avant le suffixe -XXXX) doit faire <= 40 chars
+        // Le body (avant le suffixe) doit faire <= 38 chars pour que le token reste dans les 51 chars des routes /dl/
         $body = substr($slug, 0, strrpos($slug, '-'));
-        $this->assertLessThanOrEqual(40, strlen($body));
+        $this->assertLessThanOrEqual(38, strlen($body));
+        $this->assertMatchesRegularExpression('/^[a-z0-9][a-z0-9-]{1,50}$/', $slug);
+    }
+
+    public function testSuffixeAleatoireDe12Caracteres(): void
+    {
+        $slug = $this->slug('film.mkv');
+        $this->assertMatchesRegularExpression('/^film-[a-z0-9]{12}$/', $slug);
     }
 
     public function testCharsSpeciaux(): void

@@ -8,6 +8,62 @@
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/functions.php';
 
+// Every session_start() of the app runs after this file is loaded.
+if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
+    session_set_cookie_params([
+        'httponly' => true,
+        'samesite' => 'Lax',
+        'secure'   => ($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https',
+    ]);
+}
+
+// Here and not only in nginx: old bare-metal installs and Apache do not get the nginx headers.
+// Referrer-Policy keeps share tokens out of the Referer sent to the poster CDN.
+if (PHP_SAPI !== 'cli' && !headers_sent()) {
+    header('X-Frame-Options: SAMEORIGIN');
+    header('X-Content-Type-Options: nosniff');
+    header('Referrer-Policy: same-origin');
+}
+
+/**
+ * Stores a user in the session. The password fingerprint ties the session to the
+ * password it was opened with: a reset by anyone closes it (see auth_revalidate_session).
+ * @param array<string,mixed> $user a users row
+ */
+function auth_set_session(array $user): void {
+    $_SESSION['sharebox_user'] = $user['username'];
+    $_SESSION['sharebox_role'] = $user['role'];
+    $_SESSION['sharebox_private'] = (int)($user['private'] ?? 0);
+    $_SESSION['csrf_token'] ??= bin2hex(random_bytes(32));
+    $_SESSION['fingerprint'] = hash('sha256', $user['password_hash']);
+}
+
+/** Drops the login only: per-link password flags (share_auth_*) stay. */
+function auth_clear_session(): void {
+    foreach (['sharebox_user', 'sharebox_role', 'sharebox_private', 'csrf_token', 'fingerprint'] as $key) {
+        unset($_SESSION[$key]);
+    }
+}
+
+/**
+ * Re-reads the user on every request: a deleted user or a changed password ends the
+ * session, a changed role or privacy flag applies at once.
+ * A session without fingerprint (opened before this check existed) counts as changed.
+ */
+function auth_revalidate_session(): void {
+    if (empty($_SESSION['sharebox_user'])) return;
+    $stmt = get_db()->prepare("SELECT role, private, password_hash FROM users WHERE username = ?");
+    $stmt->execute([$_SESSION['sharebox_user']]);
+    $user = $stmt->fetch();
+    $stmt->closeCursor();
+    if (!$user || !hash_equals(hash('sha256', $user['password_hash']), (string)($_SESSION['fingerprint'] ?? ''))) {
+        auth_clear_session();
+        return;
+    }
+    $_SESSION['sharebox_role'] = $user['role'];
+    $_SESSION['sharebox_private'] = (int)$user['private'];
+}
+
 function require_auth(): void {
     if (session_status() === PHP_SESSION_NONE) {
         session_start();
@@ -22,7 +78,10 @@ function require_auth(): void {
 
             // If session already set for this user, nothing to do
             if (($_SESSION['sharebox_user'] ?? '') === $remoteUser) {
-                return;
+                auth_revalidate_session();
+                if (!empty($_SESSION['sharebox_user'])) {
+                    return;
+                }
             }
 
             // Auto-provision user in DB if not exists
@@ -45,10 +104,7 @@ function require_auth(): void {
 
             // Create session
             session_regenerate_id(true);
-            $_SESSION['sharebox_user'] = $user['username'];
-            $_SESSION['sharebox_role'] = $user['role'];
-            $_SESSION['sharebox_private'] = (int)($user['private'] ?? 0);
-            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+            auth_set_session($user);
 
             log_activity('login_trusted', $user['username'], $_SERVER['REMOTE_ADDR'] ?? null,
                         'header=' . TRUSTED_AUTH_HEADER);
@@ -57,19 +113,24 @@ function require_auth(): void {
     }
 
     // ── Standard session check ──────────────────────────────────────────
+    auth_revalidate_session();
     if (empty($_SESSION['sharebox_user'])) {
         header('Location: /share/login.php');
         exit;
     }
 }
 
-function is_logged_in(): bool {
+/** $allowHeader = false: the session only, for routes with no HTTP auth in front (/dl/). */
+function is_logged_in(bool $allowHeader = true): bool {
     if (session_status() === PHP_SESSION_NONE) {
         session_start();
     }
 
+    // First, so that a stale session counts as "not set" for the header branch below.
+    auth_revalidate_session();
+
     // Trusted header: auto-provision session if not set
-    if (defined('TRUSTED_AUTH_HEADER') && TRUSTED_AUTH_HEADER !== '') {
+    if ($allowHeader && defined('TRUSTED_AUTH_HEADER') && TRUSTED_AUTH_HEADER !== '') {
         $remoteUser = $_SERVER[TRUSTED_AUTH_HEADER] ?? '';
         if ($remoteUser !== '' && empty($_SESSION['sharebox_user'])) {
             require_auth(); // This will create the session
@@ -84,8 +145,8 @@ function get_current_user_name(): ?string {
     return $_SESSION['sharebox_user'] ?? null;
 }
 
-function is_admin(): bool {
-    return is_logged_in() && (($_SESSION['sharebox_role'] ?? '') === 'admin');
+function is_admin(bool $allowHeader = true): bool {
+    return is_logged_in($allowHeader) && (($_SESSION['sharebox_role'] ?? '') === 'admin');
 }
 
 /** Client key for rate limiting: REMOTE_ADDR only (forwarded headers are spoofable); IPv6 is cut to its /64. */

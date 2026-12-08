@@ -6,6 +6,7 @@ RUN apk add --no-cache \
         bash \
         shadow \
         curl \
+        zip \
         sqlite-dev \
     && docker-php-ext-install pdo_sqlite \
     && mkdir -p /data /media /run/nginx

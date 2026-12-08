@@ -26,6 +26,8 @@
 - Create: `/usr/local/bin/sharebox-tmdb-ai-scan`
 - Create: `/etc/sudoers.d/sharebox-ai-scan`
 
+> **Attention sécurité.** Ce wrapper lance `claude --dangerously-skip-permissions` en root, sur un dépôt où les noms de dossiers viennent de partages et d'envois non maîtrisés : un nom piégé devient une instruction pour un agent sans garde-fou. Ne pas le déployer tel quel. Le lancer sous un utilisateur sans privilèges (`sudo -u`), avec les médias en lecture seule, ou renoncer à `--dangerously-skip-permissions` et lister les outils autorisés.
+
 - [ ] **Step 1 : Créer le wrapper**
 
 ```bash

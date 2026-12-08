@@ -50,11 +50,12 @@ for script in kick-slow-peers stop-public-torrents check-dead-trackers rtorrent-
 done
 chmod +x "${SEEDBOX_DIR}/rtorrent_scgi.py"
 
-# 3. Scripts admin (seedbox-adduser / seedbox-deluser)
+# 3. Scripts admin (seedbox-adduser / seedbox-deluser / sharebox-setpass)
 echo "[3/9] Installation des scripts admin..."
 cp "$SCRIPT_DIR/seedbox-adduser" /usr/local/bin/seedbox-adduser
+cp "$SCRIPT_DIR/sharebox-setpass" /usr/local/bin/sharebox-setpass
 cp "$SCRIPT_DIR/seedbox-deluser" /usr/local/bin/seedbox-deluser 2>/dev/null || true
-chmod +x /usr/local/bin/seedbox-adduser
+chmod +x /usr/local/bin/seedbox-adduser /usr/local/bin/sharebox-setpass
 [ -f /usr/local/bin/seedbox-deluser ] && chmod +x /usr/local/bin/seedbox-deluser
 
 # 4. Sudoers + tmpfiles

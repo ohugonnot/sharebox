@@ -49,10 +49,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($user && password_verify($password, $user['password_hash'])) {
                 clear_share_attempts(':login', $limitIp);
                 session_regenerate_id(true);
-                $_SESSION['sharebox_user'] = $user['username'];
-                $_SESSION['sharebox_role'] = $user['role'];
-                $_SESSION['sharebox_private'] = (int)($user['private'] ?? 0);
-                $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+                auth_set_session($user);
                 log_activity('login_ok', $user['username'], $ip, null);
                 header('Location: /share/');
                 exit;

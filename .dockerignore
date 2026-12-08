@@ -21,3 +21,9 @@ playwright-report/
 .feature-loop/
 .claude/
 docs/
+tools/remux-recette/
+composer.lock
+composer.json
+package.json
+package-lock.json
+Dockerfile*

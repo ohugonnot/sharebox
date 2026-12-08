@@ -24,12 +24,13 @@ class ErrorAndTitleHttpTest extends TestCase
         file_put_contents(self::$work . '/share/Livres/roman.pdf', '%PDF-1.4');
         file_put_contents(self::$work . '/share/Livres/Tome 1/unknown.zzz', 'x');
 
-        $vars = var_export(['db' => self::$work . '/db.sqlite', 'download' => realpath(__DIR__ . '/../download.php')], true);
+        $vars = var_export(['db' => self::$work . '/db.sqlite', 'download' => realpath(__DIR__ . '/../download.php'), 'base' => self::$work . '/'], true);
         file_put_contents(self::$work . '/router.php', <<<PHP
         <?php
         \$c = $vars;
         ini_set('display_errors', '0');
         define('DB_PATH', \$c['db']);
+        define('BASE_PATH', \$c['base']);
         define('XACCEL_PREFIX', '');
         define('STREAM_LOG', false);
         define('SHAREBOX_BROWSE_ENTRY', true);

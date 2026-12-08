@@ -21,6 +21,8 @@ define('DL_BASE_URL', '/dl/');
 
 // Maximum total size allowed for ZIP downloads (in bytes). Default: 10 Go.
 define('MAX_ZIP_SIZE', 10 * 1024 * 1024 * 1024);
+// Max number of files and folders in one ZIP download (the walk stops there). Default: 50000.
+// define('MAX_ZIP_FILES', 50000);
 
 // Monthly bandwidth quota in TB (used by dashboard widget). Requires vnstat.
 // The quota section is hidden automatically if vnstat is not installed.
@@ -69,6 +71,12 @@ define('MAX_ZIP_SIZE', 10 * 1024 * 1024 * 1024);
 // define('BACK_LINK_LABEL', 'Home');
 // Also on share links (/dl/<token>), when everyone who gets a link has an account on the host site:
 // define('BACK_LINK_ON_SHARES', true);
+
+// ── Seedbox ──────────────────────────────────────────────────────────────────
+// Seedbox mode (qBittorrent link, system accounts, password wrapper) turns on by itself when
+// /usr/local/bin/seedbox-adduser exists. Set this to force it on (tests, or a host where the scripts
+// are installed in /usr/local/bin but the detection fails).
+// define('SEEDBOX_MODE', true);
 
 // ── Reader ───────────────────────────────────────────────────────────────────
 // EPUB books in the reader (needs foliate-js, not shipped yet). PDF always works.

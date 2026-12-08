@@ -73,13 +73,14 @@ class InlineServeHttpTest extends TestCase
 
         $db = self::$work . '/db.sqlite';
         $download = realpath(__DIR__ . '/../download.php');
-        $vars = var_export(['db' => $db, 'download' => $download, 'nvme' => self::$work . '/d'], true);
+        $vars = var_export(['db' => $db, 'download' => $download, 'nvme' => self::$work . '/d', 'base' => self::$work . '/'], true);
         // display_errors off: a live config.php redefining constants must not leak into the body.
         file_put_contents(self::$work . '/router.php', <<<PHP
         <?php
         \$c = $vars;
         ini_set('display_errors', '0');
         define('DB_PATH', \$c['db']);
+        define('BASE_PATH', \$c['base']);
         define('XACCEL_PREFIX', '');
         define('STREAM_LOG', false);
         define('SHAREBOX_BROWSE_ENTRY', true);
@@ -487,7 +488,7 @@ class InlineServeHttpTest extends TestCase
         $this->assertSame($before, self::counted('inlinetest'));
     }
 
-    /** @dataProvider dotDotProvider */
+    /** @dataProvider dotSegmentProvider */
     public function testTitleAndResumeKeyUseTheCanonicalPath(string $query, string $title, string $key): void
     {
         $r = self::request('GET', $query);
@@ -496,13 +497,13 @@ class InlineServeHttpTest extends TestCase
         $this->assertMatchesRegularExpression('#"storageToken":"' . preg_quote($key, '#') . '"|data-token="' . preg_quote($key, '#') . '"#', $r['body']);
     }
 
-    public static function dotDotProvider(): array
+    public static function dotSegmentProvider(): array
     {
         return [
-            'read' => ['p=Audio/../Livres&read=1', 'Livres', 'sb:inlinetest:Livres'],
-            'read root' => ['p=Audio/..&read=1', 'Partage', 'sb:inlinetest:'],
-            'play' => ['p=Audio/../Livres/book.pdf&play=1', 'Livres', 'sb:inlinetest:Livres'],
-            'listen' => ['p=Livres/../Audio&listen=1', 'Audio', 'sb:inlinetest:Audio'],
+            'read' => ['p=./Livres&read=1', 'Livres', 'sb:inlinetest:Livres'],
+            'read root' => ['p=.&read=1', 'Partage', 'sb:inlinetest:'],
+            'play' => ['p=./Livres/book.pdf&play=1', 'Livres', 'sb:inlinetest:Livres'],
+            'listen' => ['p=./Audio&listen=1', 'Audio', 'sb:inlinetest:Audio'],
         ];
     }
 

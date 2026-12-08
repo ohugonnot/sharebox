@@ -14,6 +14,11 @@
  * Usage: php demo-bootstrap.php <mediaDir>
  */
 
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
 require '/app/db.php';
 require_once '/app/functions.php';
 

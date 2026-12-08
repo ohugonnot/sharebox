@@ -54,6 +54,12 @@ echo -e " ${BOLD}Self-hosted file sharing & streaming${NC}"
 echo ""
 
 # --- Configuration prompts ---
+# Prompts read the terminal: under `curl ... | sudo bash` stdin is the script itself,
+# and a plain read would swallow the script's own lines as answers.
+{ : </dev/tty; } 2>/dev/null \
+    || err "No terminal to ask questions on. Download the script and run it from an interactive shell: curl -fsSLO <install.sh URL> && sudo bash install.sh"
+prompt() { read "$@" </dev/tty; }
+
 INSTALL_DIR="/var/www/sharebox"
 SHARE_PATH=""
 ADMIN_USER=""
@@ -72,15 +78,15 @@ echo -e "${BOLD}Configuration${NC}"
 echo ""
 
 # Install directory
-read -rp "$(echo -e "${CYAN}Install directory${NC} [$INSTALL_DIR]: ")" input
+prompt -rp "$(echo -e "${CYAN}Install directory${NC} [$INSTALL_DIR]: ")" input
 INSTALL_DIR="${input:-$INSTALL_DIR}"
 
 # Files directory
 while [[ -z "$SHARE_PATH" ]]; do
-    read -rp "$(echo -e "${CYAN}Directory to share files from${NC} (e.g. /home/user/files): ")" SHARE_PATH
+    prompt -rp "$(echo -e "${CYAN}Directory to share files from${NC} (e.g. /home/user/files): ")" SHARE_PATH
     if [[ -n "$SHARE_PATH" && ! -d "$SHARE_PATH" ]]; then
         warn "Directory $SHARE_PATH does not exist."
-        read -rp "Create it? [Y/n]: " create
+        prompt -rp "Create it? [Y/n]: " create
         if [[ "${create,,}" != "n" ]]; then
             mkdir -p "$SHARE_PATH"
             ok "Created $SHARE_PATH"
@@ -94,10 +100,10 @@ SHARE_PATH="${SHARE_PATH%/}/"
 
 # Admin credentials
 while [[ -z "$ADMIN_USER" ]]; do
-    read -rp "$(echo -e "${CYAN}Admin username${NC}: ")" ADMIN_USER
+    prompt -rp "$(echo -e "${CYAN}Admin username${NC}: ")" ADMIN_USER
 done
 while [[ -z "$ADMIN_PASS" ]]; do
-    read -srp "$(echo -e "${CYAN}Admin password${NC}: ")" ADMIN_PASS
+    prompt -srp "$(echo -e "${CYAN}Admin password${NC}: ")" ADMIN_PASS
     echo ""
 done
 
@@ -107,7 +113,7 @@ if [[ -z "$WEB_SERVER" ]]; then
     echo "Which web server do you want to use?"
     echo "  1) nginx (recommended)"
     echo "  2) Apache"
-    read -rp "Choice [1]: " ws_choice
+    prompt -rp "Choice [1]: " ws_choice
     case "${ws_choice:-1}" in
         2) WEB_SERVER="apache" ;;
         *) WEB_SERVER="nginx" ;;
@@ -120,7 +126,7 @@ info "Install dir: $INSTALL_DIR"
 info "Share path: $SHARE_PATH"
 info "Admin user: $ADMIN_USER"
 echo ""
-read -rp "Continue? [Y/n]: " confirm
+prompt -rp "Continue? [Y/n]: " confirm
 [[ "${confirm,,}" == "n" ]] && { echo "Aborted."; exit 0; }
 
 echo ""
@@ -131,7 +137,7 @@ echo ""
 info "Installing dependencies..."
 apt-get update -qq
 
-PACKAGES=(git ffmpeg)
+PACKAGES=(git ffmpeg zip)
 
 if [[ "$WEB_SERVER" == "nginx" ]]; then
     PACKAGES+=(nginx)
@@ -268,14 +274,26 @@ location ^~ /share {
         deny all;
     }
 
+    # Internal code and dotfiles are not web entry points. Keep these above the
+    # .php rule: the first matching regex location wins.
+    location ~ ^/share/(tools|cron|docker|handlers|views|scripts|tests|vendor|docs)/ {
+        deny all;
+    }
+
+    location ~ /\. {
+        deny all;
+    }
+
     location ~ \.php\$ {
+        # PATH_INFO: php-fpm would run the script a '.php/x' URL ends in, past the denies above.
+        if (!-f \$request_filename) { return 404; }
         include fastcgi_params;
         fastcgi_pass unix:${PHP_SOCK};
         fastcgi_param SCRIPT_FILENAME \$request_filename;
     }
 
     index index.php;
-    try_files \$uri \$uri/ /share/index.php?\$query_string;
+    try_files \$uri \$uri/ =404;
 }
 
 # Public download URLs

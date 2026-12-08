@@ -47,6 +47,14 @@ class ChangePasswordTest extends TestCase
         $this->assertArrayHasKey('error', $result);
     }
 
+    public function testSevenCharactersAreTooShortAndEightPass(): void
+    {
+        $short = change_password_for_user(self::$db, 'testpwd', 'oldpass', '1234567', '1234567');
+        $this->assertArrayHasKey('error', $short);
+        $this->assertStringContainsString('8', $short['error']);
+        $this->assertSame(['ok' => true], change_password_for_user(self::$db, 'testpwd', 'oldpass', '12345678', '12345678'));
+    }
+
     public function testUnknownUserReturnsError(): void
     {
         $result = change_password_for_user(self::$db, 'nobody', 'pass', 'newpass1', 'newpass1');

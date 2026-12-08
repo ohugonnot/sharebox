@@ -61,12 +61,6 @@ parameters:
 			path: handlers/stream_hls.php
 
 		-
-			message: '#^Ternary operator condition is always true\.$#'
-			identifier: ternary.alwaysTrue
-			count: 1
-			path: handlers/stream_hls.php
-
-		-
 			message: '#^Variable \$audioTrack might not be defined\.$#'
 			identifier: variable.undefined
 			count: 5

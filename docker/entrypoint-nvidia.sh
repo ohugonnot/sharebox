@@ -126,6 +126,24 @@ if [ -n "$GENERATED_PASS" ]; then
 fi
 chown www-data:www-data /data/share.db 2>/dev/null || true
 
+# ── Retire the saved first-start password once it opens no account any more ──
+# Exit 3 = verified against every user, none matches (any other failure keeps the file).
+if [ -f /data/initial-admin-password ]; then
+    saved_pass_rc=0
+    php -r '
+        require "/app/db.php";
+        $saved = rtrim((string) file_get_contents("/data/initial-admin-password"), "\r\n");
+        foreach (get_db()->query("SELECT password_hash FROM users")->fetchAll(PDO::FETCH_COLUMN) as $hash) {
+            if (password_verify($saved, $hash)) exit(0);
+        }
+        exit(3);
+    ' 2>/dev/null || saved_pass_rc=$?
+    if [ "$saved_pass_rc" = 3 ]; then
+        rm -f /data/initial-admin-password
+        echo "ShareBox: removed /data/initial-admin-password (the admin password was changed)."
+    fi
+fi
+
 # Si le dossier média a un GID différent, ajouter www-data à ce groupe
 # Permet de lire les fichiers montés depuis le host (ex: /home/user/media:ro)
 MEDIA_GID=$(stat -c '%g' "$MEDIA_DIR" 2>/dev/null || echo "")
@@ -177,6 +195,8 @@ fi
 {
     echo "* * * * * www-data php /app/cron/record_netspeed.php"
     echo "0 * * * * www-data php /app/cron/backup_db.php"
+    # Stale HLS temp dirs (same rule as cron/sharebox.cron on bare metal)
+    echo "*/15 * * * * www-data find /data/hls_cache -mindepth 1 -maxdepth 1 -name \"hls_*\" -type d -mmin +120 -exec rm -rf {} + 2>/dev/null"
     # Worker affiches TMDB : découvre les nouveaux dossiers et matche via TMDB.
     [ -n "${SHAREBOX_TMDB_API_KEY:-}" ] && echo "*/10 * * * * www-data php /app/tools/tmdb-worker.php >> /data/tmdb-worker.log 2>&1"
 } > /etc/cron.d/sharebox
@@ -198,6 +218,28 @@ if ffmpeg -encoders 2>/dev/null | grep -q h264_nvenc; then
 else
     echo "  GPU: NVENC not detected — falling back to software transcoding"
     echo "       Run: docker run --rm --gpus all nvidia/cuda:12.6.0-base-ubuntu24.04 nvidia-smi"
+fi
+
+# ── Trusted reverse proxies (optional) ───────────────────────────────────────
+# Behind a proxy every visitor shows the proxy's address, so one client's failed
+# logins lock everybody out. X-Forwarded-For is believed only from these peers.
+REALIP_CONF=/etc/nginx/sharebox-realip.conf
+: > "$REALIP_CONF"
+set -f
+for proxy in $(printf '%s' "${SHAREBOX_TRUSTED_PROXIES:-}" | tr ',' ' '); do
+    case "$proxy" in
+        *[!0-9a-fA-F:./]*) echo "ShareBox: invalid SHAREBOX_TRUSTED_PROXIES entry '$proxy', ignored"; continue ;;
+        *[.:]*) echo "set_real_ip_from $proxy;" >> "$REALIP_CONF" ;;
+        *) echo "ShareBox: invalid SHAREBOX_TRUSTED_PROXIES entry '$proxy', ignored" ;;
+    esac
+done
+set +f
+if [ -s "$REALIP_CONF" ]; then
+    printf '%s\n' 'real_ip_header X-Forwarded-For;' 'real_ip_recursive on;' >> "$REALIP_CONF"
+    if ! nginx -t >/dev/null 2>&1; then
+        echo "ShareBox: SHAREBOX_TRUSTED_PROXIES rejected by nginx, ignored"
+        : > "$REALIP_CONF"
+    fi
 fi
 
 # ── Start services ───────────────────────────────────────────────────────────

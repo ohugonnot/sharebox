@@ -321,6 +321,11 @@ class RemuxHttpTest extends TestCase
         $big = self::$syn . '/huge.mkv';
         $fp = fopen($big, 'w'); ftruncate($fp, 12 * 1024 ** 3); fclose($fp);   // sparse, 12 GB
         $work = self::$servers['waitshort']['work'];
+        // Only a text track the probe knows is pre-cached: the probe of a file this big cannot be run here, so it is written.
+        $this->assertSame(404, $this->get('waitshort', 'p=huge.mkv&subtitle=0', 0, 30)[0], 'no probe, no pre-cache');
+        $db = new PDO('sqlite:' . $work . '/share.db');
+        $db->prepare('INSERT OR REPLACE INTO probe_cache (path, mtime, result) VALUES (?, ?, ?)')
+            ->execute([realpath($big), filemtime($big), json_encode(['subtitles' => [['index' => 0, 'type' => 'text', 'codec' => 'subrip']]])]);
         [$code, , $h] = $this->get('waitshort', 'p=huge.mkv&subtitle=0', 0, 30);
         $this->assertSame(503, $code, 'the pre-cache is asked for, the player waits');
         $this->assertArrayHasKey('retry-after', $h);

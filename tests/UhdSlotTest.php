@@ -28,6 +28,7 @@ class UhdSlotTest extends TestCase
         @rmdir(UHD_LOCK_PATH);
         @unlink(UHD_LOCK_PATH);
         unset($_SESSION['sharebox_user'], $_SERVER['REMOTE_ADDR']);
+        session_id('');
     }
 
     private function probeDb(int $height): PDO
@@ -94,12 +95,30 @@ class UhdSlotTest extends TestCase
         );
     }
 
-    public function testHolderIdPrefersSessionUserOverIp(): void
+    public function testHolderIdPrefersSessionUserOverSessionId(): void
     {
-        $_SERVER['REMOTE_ADDR'] = '10.0.0.1';
-        $this->assertSame('ip:10.0.0.1', uhdHolderId());
+        session_id('anonymoussession1');
+        $this->assertSame('s:' . md5('anonymoussession1'), uhdHolderId());
         $_SESSION['sharebox_user'] = 'folken';
         $this->assertSame('u:folken', uhdHolderId());
+    }
+
+    public function testAnonymousHolderIdIgnoresTheIpAddress(): void
+    {
+        session_id('anonymoussession1');
+        $_SERVER['REMOTE_ADDR'] = '10.0.0.1';
+        $first = uhdHolderId();
+        $_SERVER['REMOTE_ADDR'] = '10.0.0.2';
+        $this->assertSame($first, uhdHolderId());
+        session_id('anonymoussession2');
+        $this->assertNotSame($first, uhdHolderId());
+    }
+
+    public function testHolderIdWithoutSessionMatchesNobody(): void
+    {
+        session_id('');
+        $_SERVER['REMOTE_ADDR'] = '10.0.0.1';
+        $this->assertNotSame(uhdHolderId(), uhdHolderId());
     }
 
     public function testSecondViewerIsRefused(): void

@@ -18,6 +18,7 @@ Le worker PHP existant (`tools/tmdb-worker.php`) reste inchangé — il gère le
 Script bash exécutable par root, invocable via sudo par www-data :
 - Set `HOME=/root` pour que claude trouve sa config
 - Lance `claude --dangerously-skip-permissions -p "/tmdb-scan"`
+- **Sécurité :** ne pas l'exécuter en root. Les noms de dossiers sont contrôlés par des tiers (partages, envois) et finissent dans l'invite de l'agent, qui tourne sans garde-fou avec ce drapeau. Utiliser un utilisateur sans privilèges et des médias en lecture seule, ou retirer le drapeau.
 - Sortie capturée par l'appelant (redirection dans le log)
 
 **Sudoers :** `/etc/sudoers.d/sharebox-ai-scan`

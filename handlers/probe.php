@@ -38,7 +38,7 @@ if (!$probeFp) {
     exit;
 }
 
-$cmd = 'timeout ' . PROBE_TIMEOUT . ' ffprobe -v error -show_entries format=duration,format_name,start_time,bit_rate -show_entries stream=index,codec_type,codec_name,profile,pix_fmt,start_time,width,height,color_transfer,color_primaries,color_space:stream_tags=language,title -of json '
+$cmd = 'timeout ' . PROBE_TIMEOUT . ' ffprobe -v error' . ffmpeg_input_guard() . ' -show_entries format=duration,format_name,start_time,bit_rate -show_entries stream=index,codec_type,codec_name,profile,pix_fmt,start_time,width,height,color_transfer,color_primaries,color_space:stream_tags=language,title -of json '
     . escapeshellarg($resolvedPath) . ' 2>/dev/null';
 try {
 $output = shell_exec($cmd);

@@ -138,7 +138,10 @@ function uhdLockPath(): string {
  */
 function uhdHolderId(): string {
     $user = $_SESSION['sharebox_user'] ?? '';
-    return $user !== '' ? 'u:' . $user : 'ip:' . ($_SERVER['REMOTE_ADDR'] ?? '?');
+    if ($user !== '') return 'u:' . $user;
+    // Not the IP: behind a proxy or a NAT every anonymous viewer shares it, and could take over the slot of another.
+    $sid = session_id();
+    return $sid !== '' ? 's:' . md5($sid) : 'r:' . bin2hex(random_bytes(8));
 }
 
 /**
@@ -277,6 +280,20 @@ function acquireProbeSlot(): mixed {
     return null;
 }
 
+/**
+ * Slot of a keyframe_thumb frame grab (max 2 at once). Reachable with a bare share token, and each grab seeks into the file.
+ * @return resource|null
+ */
+function acquireThumbSlot(): mixed {
+    $dir = defined('PROBE_SLOT_DIR') ? PROBE_SLOT_DIR . '/sharebox_thumb_slot_' : __DIR__ . '/data/thumb_slot_';
+    for ($i = 1; $i <= 2; $i++) {
+        $fp = @fopen($dir . $i . '.lock', 'w');
+        if ($fp !== false && flock($fp, LOCK_EX | LOCK_NB)) return $fp;
+        if ($fp !== false) fclose($fp);
+    }
+    return null;
+}
+
 function releaseProbeSlot(mixed $fp): void {
     if (!is_resource($fp)) return;
     flock($fp, LOCK_UN);
@@ -309,6 +326,15 @@ function get_stream_mime(string $ext): ?string {
         'wav' => 'audio/wav',
         default => null,
     };
+}
+
+/**
+ * Input options for every ffmpeg/ffprobe that opens a user file. ffmpeg picks the demuxer from the content, not the
+ * extension: a DASH or HLS manifest named .mp4 would make it open any file its URLs name. The list holds the demuxers
+ * of the extensions get_stream_mime() accepts (the mov and matroska ones are named with commas), plus mpegts: HLS captures are saved as MPEG-TS under a .mp4 name.
+ */
+function ffmpeg_input_guard(): string {
+    return ' -format_whitelist mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mp3,aac,ogg,flac,wav -protocol_whitelist file';
 }
 
 /**
@@ -427,16 +453,16 @@ function generate_slug(string $name, PDO $db): string {
     $slug = preg_replace('/-{2,}/', '-', $slug);
     $slug = trim($slug, '-');
 
-    // Tronquer à 40 chars max
-    if (strlen($slug) > 40) {
-        $slug = substr($slug, 0, 40);
+    // 38 + '-' + 12 de suffixe = 51 chars, la limite des routes /dl/
+    if (strlen($slug) > 38) {
+        $slug = substr($slug, 0, 38);
         $slug = rtrim($slug, '-');
     }
 
     // Fallback si slug vide
     if ($slug === '') $slug = 'partage';
 
-    // Ajouter suffixe random (4 chars alphanum)
+    // Ajouter suffixe random (12 chars alphanum, le token fait office de secret)
     $chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
     $attempts = 0;
     do {
@@ -444,7 +470,7 @@ function generate_slug(string $name, PDO $db): string {
             throw new RuntimeException('Impossible de générer un token unique après 100 tentatives');
         }
         $suffix = '';
-        for ($i = 0; $i < 4; $i++) $suffix .= $chars[random_int(0, 35)];
+        for ($i = 0; $i < 12; $i++) $suffix .= $chars[random_int(0, 35)];
         $candidate = $slug . '-' . $suffix;
         $check = $db->prepare("SELECT COUNT(*) FROM links WHERE token = :t");
         $check->execute([':t' => $candidate]);
@@ -466,6 +492,42 @@ function dir_size(string $path): int {
 }
 
 /**
+ * What a ZIP of $dir holds: the files and folders zip -r would store, except that a symlink is followed only while it stays
+ * where ?p= could go (is_path_within() on the share). Skips *.meta and names zip's file list cannot carry.
+ * The walk stops as soon as more than $maxFiles entries or more than $maxSize bytes are seen: the caller tests the
+ * returned values against its limits, and a partial list is only good for that.
+ * @return array{list<string>, int} paths relative to dirname($dir), and their total size
+ */
+function zip_file_list(string $dir, string $shareRoot, int $maxFiles, int $maxSize): array {
+    $parent = dirname($dir);
+    $files = [];
+    $total = 0;
+    $seenDirs = [];
+    $walk = function (string $current) use (&$walk, &$files, &$total, &$seenDirs, $parent, $shareRoot, $maxFiles, $maxSize): bool {
+        $realDir = realpath($current);
+        if ($realDir === false || isset($seenDirs[$realDir])) return false; // a symlink loop comes back to a directory already walked
+        $seenDirs[$realDir] = true;
+        foreach (scandir($current) ?: [] as $name) {
+            if ($name === '.' || $name === '..' || str_ends_with($name, '.meta') || strpbrk($name, "\r\n") !== false) continue;
+            $path = $current . '/' . $name;
+            if (!is_path_within(realpath($path), $shareRoot)) continue;
+            if (is_dir($path)) {
+                $realSub = realpath($path);
+                if (!isset($seenDirs[$realSub])) $files[] = substr($path, strlen($parent) + 1) . '/'; // keeps an empty folder
+                if ($walk($path)) return true;
+            } elseif (is_file($path)) {
+                $files[] = substr($path, strlen($parent) + 1);
+                $total += (int)filesize($path);
+            }
+            if (count($files) > $maxFiles || $total > $maxSize) return true;
+        }
+        return false;
+    };
+    $walk($dir);
+    return [$files, $total];
+}
+
+/**
  * Vérifie qu'un chemin résolu reste dans le répertoire de base autorisé
  */
 /**
@@ -475,6 +537,35 @@ function dir_size(string $path): int {
 function normalize_path(string $path): string {
     $real = realpath($path);
     return $real !== false ? $real : $path;
+}
+
+/**
+ * True when a stored link path still leads where it was created to lead: it resolves to itself, or only its BASE_PATH prefix is a symlink.
+ * A link root swapped for a symlink later would otherwise pass is_path_within(), which follows the base too.
+ * Targets under NVME_PATH stay valid (symlinks in BASE_PATH to the NVMe tier are legit).
+ */
+function link_root_is_intact(string $linkPath, string $basePath, ?string $createdBy = null): bool {
+    $real = realpath($linkPath);
+    if ($real === false) return false;
+    if (defined('NVME_PATH')) {
+        $nvme = rtrim(NVME_PATH, '/');
+        if ($real === $nvme || str_starts_with($real, $nvme . '/')) return true;
+    }
+    $link = rtrim($linkPath, '/');
+    $base = rtrim($basePath, '/');
+    $realBase = realpath($basePath);
+    if ($realBase === false) return false;
+    $realBase = rtrim($realBase, '/');
+    // Stored resolved, as ctrl.php create does: the library root is a symlink and the path is under its target.
+    if ($real === $link && str_starts_with($link . '/', $realBase . '/')) return true;
+    // The owner's folder may itself be a symlink to another disk (ctrl.php stores the resolved path).
+    // A creator name is one path segment: '..' or 'a/b' would widen the owner folder past the library.
+    if ($createdBy !== null && preg_match('#^(?!\.\.?$)[^/\0]+$#', $createdBy) && $real === $link) {
+        $realOwner = realpath($basePath . $createdBy . '/');
+        if ($realOwner !== false && str_starts_with($link . '/', rtrim($realOwner, '/') . '/')) return true;
+    }
+    if (!str_starts_with($link . '/', $base . '/')) return false;
+    return $real === $realBase . substr($link, strlen($base));
 }
 
 function is_path_within(string|false $resolvedPath, string $basePath): bool {
@@ -1148,7 +1239,7 @@ function sourceVideoHeight(PDO $db, string $path, bool $allowProbe = true): ?int
     // `timeout` comme partout ailleurs dans le projet : sans borne, un fichier
     // illisible (FIFO, montage lent, conteneur corrompu) bloque le worker PHP
     // et retient un des cinq slots de sonde indéfiniment.
-    $out = @shell_exec('timeout ' . PROBE_TIMEOUT . ' ffprobe -v error -select_streams v:0'
+    $out = @shell_exec('timeout ' . PROBE_TIMEOUT . ' ffprobe -v error' . ffmpeg_input_guard() . ' -select_streams v:0'
         . ' -show_entries stream=height -of csv=p=0 ' . escapeshellarg($path) . ' 2>/dev/null');
     releaseProbeSlot($slot);
     $h = (int)trim((string)$out);
@@ -1248,7 +1339,7 @@ function buildFfmpegInputArgs(string $filePath, string $seekBefore = '', string 
     // interprète cette coupure comme un `ended` légitime.
     // ionice -n 0 : un stream actif prend le disque devant les rtorrent (prio 4) ; pas de
     // stream = pas de ffmpeg, les torrents gardent 100%. Le frein global, c'est adaptive-qos.
-    return 'timeout 14400 ionice -c 2 -n 0 nice -n 5 ffmpeg -nostdin' . $seekBefore . $hwFlags . $inputOpts . ' -thread_queue_size 512 -fflags +genpts+discardcorrupt -i ' . escapeshellarg($filePath);
+    return 'timeout 14400 ionice -c 2 -n 0 nice -n 5 ffmpeg -nostdin' . $seekBefore . $hwFlags . $inputOpts . ffmpeg_input_guard() . ' -thread_queue_size 512 -fflags +genpts+discardcorrupt -i ' . escapeshellarg($filePath);
 }
 
 /**
@@ -1506,7 +1597,7 @@ function remux_start_lookup(string $path, float $t, bool $wantNext = false, floa
     $run = static function (float $abs, int $win = 13) use ($path, $deadline): ?array {
         $left = $deadline - microtime(true);
         if ($left <= 0.05) return null; // `timeout 0` would mean no timeout at all
-        $cmd = 'timeout ' . sprintf('%.1f', $left) . ' ionice -c 2 -n 0 nice -n 5 ffprobe -v error -strict:v strict -select_streams v:0 -read_intervals '
+        $cmd = 'timeout ' . sprintf('%.1f', $left) . ' ionice -c 2 -n 0 nice -n 5 ffprobe -v error' . ffmpeg_input_guard() . ' -strict:v strict -select_streams v:0 -read_intervals '
             . escapeshellarg(sprintf('%.3f%%+%d', max(0.0, $abs), $win))
             . ' -show_entries ' . escapeshellarg('format=start_time,format_name:stream=has_b_frames,avg_frame_rate,time_base:packet=pts_time,dts_time,flags')
             . ' -of json ' . escapeshellarg($path) . ' 2>/dev/null';
@@ -1582,7 +1673,7 @@ function buildRemuxCmd(string $path, int $audioTrack, bool $hasAudio, ?float $ss
     $audioIn = '';
     $aIn = 0;
     if ($hasAudio && $seek !== '' && $ssSec !== null && $ssSec > 0 && $audioSs !== null && $audioSs > 0) {
-        $audioIn = ' -ss ' . escapeshellarg(sprintf('%.3f', $audioSs)) . ' -thread_queue_size 512 -fflags +genpts+discardcorrupt -i ' . escapeshellarg($path);
+        $audioIn = ' -ss ' . escapeshellarg(sprintf('%.3f', $audioSs)) . ffmpeg_input_guard() . ' -thread_queue_size 512 -fflags +genpts+discardcorrupt -i ' . escapeshellarg($path);
         $aIn = 1;
         // Both inputs count from their own -ss; with the picture's first dts at (audioSs - ss) < 0 the muxer's make_zero
         // would push the sound by the same amount (measured: sound 216 ms late). Shifting the picture input by that
@@ -1743,8 +1834,8 @@ function warmFileCache(string $filePath): void {
  * Retourne ['ok' => true] ou ['error' => '...'].
  */
 function change_password_for_user(PDO $db, string $username, string $currentPwd, string $newPwd, string $confirmPwd): array {
-    if (strlen($newPwd) < 4) {
-        return ['error' => 'Nouveau mot de passe : 4 caractères minimum'];
+    if (strlen($newPwd) < 8) {
+        return ['error' => 'Nouveau mot de passe : 8 caractères minimum'];
     }
     if ($newPwd !== $confirmPwd) {
         return ['error' => 'La confirmation ne correspond pas'];
@@ -1931,6 +2022,25 @@ function subtitle_precache_slot_path(int $i): string {
     return subtitle_precache_dir() . "/sharebox_subprecache_slot_{$i}.lock";
 }
 
+/** Takes one of the SUBTITLE_PRECACHE_MAX slots that bound the passes reading a whole file; null when all are taken. */
+function subtitle_precache_acquire_slot(): mixed {
+    for ($i = 1; $i <= SUBTITLE_PRECACHE_MAX; $i++) {
+        $fp = @fopen(subtitle_precache_slot_path($i), 'c');
+        if ($fp && flock($fp, LOCK_EX | LOCK_NB)) return $fp;
+        if ($fp) fclose($fp);
+    }
+    return null;
+}
+
+/** Is a slot free right now? The worker takes its own a moment later, so this only spares a spawn that would find none. */
+function subtitle_precache_slot_free(): bool {
+    $fp = subtitle_precache_acquire_slot();
+    if (!$fp) return false;
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    return true;
+}
+
 /**
  * Is a pre-cache running (or just spawned) for this lock file? The lock is held by the worker; the spawn touches the file
  * first, so a lock file written less than 2 s ago counts too (the worker takes 60+ ms to start and hold it).
@@ -1957,7 +2067,7 @@ function subtitle_precache_cmd(string $path, array $tracks, string $tmpDir, stri
     $tracks = array_values(array_unique(array_filter(array_map('intval', $tracks), fn($n) => $n >= 0 && $n <= SUBTITLE_TRACK_MAX)));
     if (!$tracks) return '';
     $timeout ??= subtitle_precache_timeout((int)@filesize($path));
-    $cmd = 'timeout ' . $timeout . ' ionice -c 2 -n 7 nice -n 10 ffmpeg -nostdin -y -loglevel error -i ' . escapeshellarg($path);
+    $cmd = 'timeout ' . $timeout . ' ionice -c 2 -n 7 nice -n 10 ffmpeg -nostdin -y -loglevel error' . ffmpeg_input_guard() . ' -i ' . escapeshellarg($path);
     foreach ($tracks as $n) $cmd .= ' -map 0:s:' . $n . ' -f webvtt ' . escapeshellarg(rtrim($tmpDir, '/') . '/s' . $n . '.vtt');
     return $cmd . ' 2>>' . escapeshellarg($logFile);
 }
@@ -1998,11 +2108,7 @@ function subtitle_precache_run(string $path, int $mtime, array $tracks, string $
 function subtitle_precache_run_inner(string $path, int $mtime, array $tracks, string $dbPath, string $lockPath, string $logFile, int $retryWithin): int {
     $lock = @fopen($lockPath, 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return 3;
-    $slot = null;
-    for ($i = 1; $i <= SUBTITLE_PRECACHE_MAX && !$slot; $i++) {
-        $fp = @fopen(subtitle_precache_slot_path($i), 'c');
-        if ($fp && flock($fp, LOCK_EX | LOCK_NB)) $slot = $fp; elseif ($fp) fclose($fp);
-    }
+    $slot = subtitle_precache_acquire_slot();
     $tmp = sys_get_temp_dir() . '/sb_subpre_job_' . bin2hex(random_bytes(6));
     try {
         if (!$slot) return 5;
@@ -2032,6 +2138,7 @@ function subtitle_precache_run_inner(string $path, int $mtime, array $tracks, st
             if ($one === '') continue;
             exec($one, $o2, $rc2);
             if ($rc2 === 0) $store($n); else $failed++;
+            if (in_array($rc2, [124, 137, 143], true)) return 4; // timed out: the next track would too
         }
         return $failed > 0 ? 4 : 0;
     } finally {
@@ -2058,7 +2165,7 @@ function subtitle_precache_spawn(PDO $db, string $path, int $mtime, array $subs)
     $missing = subtitle_precache_missing($db, $path, $mtime, subtitle_precache_text_tracks($subs));
     $lockPath = subtitle_precache_lock_path($path);
     // A pass that failed a moment ago (timeout on a huge file...) would fail again: no new full read at every opening
-    if (!$missing || subtitle_precache_running($lockPath) || subtitle_precache_failed($lockPath)) return;
+    if (!$missing || subtitle_precache_running($lockPath) || subtitle_precache_failed($lockPath) || !subtitle_precache_slot_free()) return;
     @touch($lockPath);
     shell_exec(subtitle_precache_spawn_cmd($path, $mtime, $missing, DB_PATH, $lockPath, ffmpeg_log_path()));
     stream_log('SUBTITLE bg-precache | tracks=' . implode(',', $missing) . ' | ' . basename($path));
