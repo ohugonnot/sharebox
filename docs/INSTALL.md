@@ -397,7 +397,9 @@ curl -fsSL https://raw.githubusercontent.com/ohugonnot/sharebox/master/install.s
 
 Prompts for media path, admin credentials, and web server choice. It needs a terminal (no unattended mode): with `curl ... | sudo bash` the questions are read from `/dev/tty`, and without one it stops with an error. Installs everything and configures nginx or Apache automatically, with the cron jobs. Tested on Debian 12 (PHP 8.2) and Debian 13 (PHP 8.4).
 
-On a server where it installs the web server itself, the installer disables the stock default site so that ShareBox answers on port 80. On a server that already had one, it leaves the other sites alone and tells you to set the server name in its own file.
+The installer disables the default site of nginx or Apache only while nobody uses it (the unmodified file of the package, and nothing but the placeholder page in `/var/www/html`), so that ShareBox answers on port 80. A default site you use stays, like every other site, and the installer tells you to set the server name in its own file. On Apache, PHP-FPM is wired to ShareBox alone: the other sites keep the PHP setup they had.
+
+It can be run again. A site file you have edited since (server name, HTTPS) is kept and the new version is written next to it as `sharebox.conf.new`, the other users of `/etc/sharebox.htpasswd` are kept, and so are the existing ShareBox accounts and their passwords: a new password typed on a second run only changes the one the browser asks for.
 
 ### First admin password
 
@@ -437,9 +439,15 @@ server {
         alias /var/www/sharebox/favicon.svg;
     }
 
-    location ^~ /share {
+    # A bare "/share" prefix would also map /share.bak.1/ to the directory next to the install dir.
+    location = /share {
         absolute_redirect off;
-        alias /var/www/sharebox;
+        return 301 /share/;
+    }
+
+    location ^~ /share/ {
+        absolute_redirect off;
+        alias /var/www/sharebox/;
         auth_basic "ShareBox";
         auth_basic_user_file /etc/sharebox.htpasswd;
 
@@ -518,6 +526,12 @@ Install `apache2` instead of `nginx` in the first command, then create
         AuthUserFile /etc/sharebox.htpasswd
         Require valid-user
 
+        # Here and not with a2enconf php-fpm: that one moves every site of the server to FPM.
+        # Debian and Ubuntu point this socket at the installed PHP version.
+        <FilesMatch "\.php$">
+            SetHandler "proxy:unix:/run/php/php-fpm.sock|fcgi://localhost"
+        </FilesMatch>
+
         # Reached through /dl/, no auth
         <Files "download.php">
             Require all granted
@@ -530,7 +544,6 @@ In `config.php`, set `define('XACCEL_PREFIX', '');` — Apache doesn't support X
 
 ```bash
 sudo a2enmod rewrite proxy_fcgi setenvif
-sudo a2enconf "php$(php -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;')-fpm"
 sudo a2ensite sharebox
 # Reaching the server by IP, or by a name with no ServerName here? The stock site would answer instead:
 sudo a2dissite 000-default
