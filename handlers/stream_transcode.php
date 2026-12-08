@@ -107,8 +107,9 @@ if ($hwEncoder !== 'none') {
     $hwFailed = !is_resource($proc);
     if (!$hwFailed) {
         $readable = [$pipes[1]]; $noWrite = $noExcept = null;
-        // Readable means data or EOF; a slow encoder that stays silent is treated as working.
-        if (stream_select($readable, $noWrite, $noExcept, 10) > 0) {
+        // Readable means data or EOF. Same 60 s limit as the read loop below: a shorter wait
+        // only moved a late failure past the check, into an empty 200.
+        if (stream_select($readable, $noWrite, $noExcept, 60) > 0) {
             $firstChunk = (string)fread($pipes[1], 65536);
             $hwFailed = $firstChunk === '' && feof($pipes[1]);
         }

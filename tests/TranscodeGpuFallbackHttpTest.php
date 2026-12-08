@@ -37,6 +37,7 @@ class TranscodeGpuFallbackHttpTest extends TestCase
         case "$*" in
           *vaapi*)
             if [ -f "$(dirname "$0")/../hw_ok" ]; then echo HW-OUTPUT; exit 0; fi
+            if [ -f "$(dirname "$0")/../hw_slow" ]; then sleep 11; exit 1; fi
             sleep 0.3; exit 1 ;;
         esac
         echo SOFTWARE-OUTPUT
@@ -128,6 +129,19 @@ class TranscodeGpuFallbackHttpTest extends TestCase
         $response = $this->get();
         $this->assertStringContainsString('SOFTWARE-OUTPUT', $response);
         $this->assertStringNotContainsString('HW-OUTPUT', $response);
+    }
+
+    // A 10 s wait once let a failure at 11 s (slow disk, far seek) through as an empty 200.
+    public function testHardwareEncoderFailingLateStillFallsBack(): void
+    {
+        @unlink(self::$work . '/hw_ok');
+        touch(self::$work . '/hw_slow');
+        try {
+            $response = $this->get();
+        } finally {
+            @unlink(self::$work . '/hw_slow');
+        }
+        $this->assertStringContainsString('SOFTWARE-OUTPUT', $response);
     }
 
     public function testWorkingHardwareEncoderKeepsItsFirstChunk(): void
