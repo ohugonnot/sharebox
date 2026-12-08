@@ -110,7 +110,7 @@ expect_code 401 "$BASE/share/api/quota.php"
 expect_code 401 "$BASE/share/api/speed.php"
 expect_code 302 "$BASE/share/api/torrent_stats.php"
 # poster.php answers 404 itself for a missing file, like nginx would: only a real poster proves it runs.
-docker exec "$MAIN" sh -c 'mkdir -p /app/data/posters && printf x > /app/data/posters/ab12.jpg'
+docker exec "$MAIN" sh -c 'mkdir -p /data/posters && printf x > /data/posters/ab12.jpg'
 expect_code 200 "$BASE/share/poster.php?f=ab12.jpg"
 
 # A redirect keeps the port the client used (absolute_redirect off).
@@ -243,7 +243,7 @@ MEDIA="$(mktemp -d)"; TMPDIRS+=("$MEDIA")
 mkdir -p "$MEDIA/album"; echo one > "$MEDIA/album/a.txt"; echo two > "$MEDIA/album/b.txt"
 chmod -R a+rX "$MEDIA"
 ZIP_PASS=zip-test-pass-1
-start zip -e "SHAREBOX_ADMIN_PASS=$ZIP_PASS" -v "$MEDIA:/media:ro"
+start zip -e "SHAREBOX_ADMIN_PASS=$ZIP_PASS" -e SHAREBOX_TMDB_API_KEY=unused-test-key -v "$MEDIA:/media:ro"
 must_be_healthy "$CNAME"
 docker exec -u www-data "$CNAME" php -r '
     require "/app/db.php";
@@ -271,6 +271,15 @@ assert sorted(n for n in z.namelist() if not n.endswith("/")) == ["album/a.txt",
 else
     fail "folder ZIP is not a valid archive of album/ ($(head -c 120 "$ZIPFILE" 2>/dev/null | tr '\n' ' '))"
 fi
+
+# 7b: saving a web image as a poster writes it under /data and serves it back (the app dir is root-owned).
+docker exec "$CNAME" php -r '$i = imagecreatetruecolor(300, 450); imagepng($i, "/app/webtest.png");'
+save="$(curl -s --max-time 30 -b "$ZIPJAR" -H 'Content-Type: application/json' -H 'X-Requested-With: sharebox' \
+    --data '{"image_url":"http://127.0.0.1/share/webtest.png"}' "http://127.0.0.1:$PORT/dl/ziptest?web_poster_save=1")"
+poster="$(printf '%s' "$save" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("poster_url",""))' 2>/dev/null || true)"
+code="$( [ -n "$poster" ] && http_code "http://127.0.0.1:$PORT$poster" || echo none)"
+[ "$code" = 200 ] && ok "web poster saved and served ($poster)" \
+    || fail "web poster save: answer '$(printf '%s' "$save" | head -c 160)', poster URL returned $code"
 
 # 8: SHAREBOX_TRUSTED_PROXIES: the client address comes from X-Forwarded-For only for a trusted peer.
 # Here the trusted proxy is localhost (requests sent from inside the container); the host is not trusted.
