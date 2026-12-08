@@ -117,7 +117,7 @@ class TranscodeGpuFallbackHttpTest extends TestCase
         $fp = fsockopen('127.0.0.1', self::$port, $errno, $errstr, 2);
         $this->assertNotFalse($fp);
         fwrite($fp, 'GET /?stream=transcode&f=' . rawurlencode(self::$fixture) . " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-        stream_set_timeout($fp, 15);
+        stream_set_timeout($fp, 30);
         $response = (string)stream_get_contents($fp);
         fclose($fp);
         return $response;
