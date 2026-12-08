@@ -163,7 +163,7 @@ class FfmpegHelpersTest extends TestCase
         $this->assertStringContainsString('ionice', $result);
         $this->assertStringContainsString('nice -n 5', $result);
         $this->assertStringContainsString('-nostdin', $result);
-        $this->assertStringContainsString('-thread_queue_size 512', $result);
+        $this->assertStringNotContainsString('-thread_queue_size', $result, 'ffmpeg 9 rejects -thread_queue_size before -i');
         $this->assertStringContainsString('-fflags +genpts+discardcorrupt', $result);
         $this->assertStringContainsString("-i '/path/to/video.mkv'", $result);
     }

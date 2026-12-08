@@ -35,7 +35,7 @@ class RemuxLookupFakeProbeTest extends TestCase
         $script = "#!/bin/sh\necho \"\$*\" >> " . escapeshellarg($this->dir . '/calls.log') . "\n"
             . "n=\$(wc -l < " . escapeshellarg($this->dir . '/calls.log') . ")\n"
             . "[ \"\$n\" -gt " . count($answers) . " ] && n=" . count($answers) . "\n"
-            . "if [ -n \"\$FAKE_UNTIL\" ]; then now=\$(date +%s.%N); d=\$(echo \"\$FAKE_UNTIL - \$now\" | bc); [ \"\${d#-}\" = \"\$d\" ] && sleep \"\$d\"; fi\n"
+            . "if [ -n \"\$FAKE_UNTIL\" ]; then now=\$(date +%s.%N); d=\$(awk -v u=\"\$FAKE_UNTIL\" -v n=\"\$now\" 'BEGIN{printf \"%.6f\", u-n}'); [ \"\${d#-}\" = \"\$d\" ] && sleep \"\$d\"; fi\n"
             . "cat " . escapeshellarg($this->dir) . "/out.\$n\n";
         file_put_contents($this->dir . '/ffprobe', $script);
         chmod($this->dir . '/ffprobe', 0755);

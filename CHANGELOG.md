@@ -38,6 +38,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **Link back to a host site.** `BACK_LINK_URL` (and `BACK_LINK_LABEL`, default `Home`) adds a "← label" button to the authenticated browser (`/dl/home`). With `BACK_LINK_ON_SHARES = true` it also shows on share links (`/dl/<token>`: folder listing, video player, reader, audiobook), for installs where everyone who gets a link has an account on the host site. Unset: nothing changes.
 
+### Fixed
+- **Empty video streams with ffmpeg 9.** ffmpeg 9.1 only accepts `-thread_queue_size` on an output, so every transcode, HLS and remux command failed on the input ("Error opening input files") and the player got an empty body (HLS: 504). The option is gone from the input side; the output is unchanged on ffmpeg 7.1 and 8.1. The Docker image now pins `php:8.3-fpm-alpine3.25` (ffmpeg 9.1) instead of the floating tag, and `tests/docker/smoke.sh` checks that every stream kind returns video and sound.
+
 ## [5.2.0] - 2026-12-07
 
 ### Changed

@@ -11,7 +11,7 @@ require_once __DIR__ . '/../functions.php';
  * ffmpeg reads has_b_frames=0, the demuxer guesses dts = pts, and a plain copy glues frames together (one in five lost in a
  * browser). Fixtures made on the fly by tools/remux-recette/fixtures.py (x264, then the SPS rewritten by sps_nobr.py): no file
  * of the library is ever versioned. The oracle looks at the intervals between the frames of what the remux really produces.
- * Run on every ffmpeg that ships with the app (host 7.1, Docker image 8.1). Skipped without ffmpeg/libx264/python3.
+ * Meant for every ffmpeg that ships with the app (host 7.1, Docker image 9.1). Skipped without ffmpeg/libx264/python3, so not on the image itself, which has no python3.
  */
 #[Group('ffmpeg')]
 class RemuxReorderFfmpegTest extends TestCase

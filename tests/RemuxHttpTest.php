@@ -445,8 +445,16 @@ class RemuxHttpTest extends TestCase
         return ['glued' => count(array_filter($d, fn($x) => $x < 0.25 / 24)), 'holes' => count(array_filter($d, fn($x) => $x > 1.5 / 24)), 'frames' => count($pts)];
     }
 
+    private function needNobrFixtures(): void
+    {
+        if (is_file(self::$syn . '/nobr_24.mkv')) return;
+        if (trim(self::sh('command -v python3')) === '') $this->markTestSkipped('python3 needed for the nobr fixtures');
+        $this->fail('the nobr fixtures were not generated: run tools/remux-recette/fixtures.py by hand to see why');
+    }
+
     public function testKeyframeAndStreamAnnounceAndServeTheSameDelayOnAnUndeclaredReordering(): void
     {
+        $this->needNobrFixtures();
         $k = $this->json('on', 'p=nobr_24.mkv&keyframe=7.3&mode=remux');
         $this->assertTrue($k['ok']);
         $this->assertSame('fix', $k['reorder']);
@@ -463,6 +471,7 @@ class RemuxHttpTest extends TestCase
 
     public function testStreamFromTheBeginningOfAnUndeclaredReorderingIsRepairedToo(): void
     {
+        $this->needNobrFixtures();
         [$code, $body] = $this->get('on', 'p=nobr_24.mkv&stream=remux&audio=0', 0, 40);
         $this->assertSame(200, $code);
         $o = $this->oracleOf($body, 'reorder_0');
@@ -476,6 +485,7 @@ class RemuxHttpTest extends TestCase
 
     public function testAnUnguaranteedRepairIsAnUnknownStartNotAGuess(): void
     {
+        $this->needNobrFixtures();
         $this->assertFalse($this->json('on', 'p=nobr_fast.mkv&keyframe=7.3&mode=remux')['ok']);
         foreach (['&start=7.3', ''] as $q) {
             [$code, $body] = $this->get('on', 'p=nobr_fast.mkv&stream=remux&audio=0' . $q, 0, 15);
@@ -491,6 +501,7 @@ class RemuxHttpTest extends TestCase
 
     public function testProbeAnnouncesTheRepairedDelayAndOlderCacheEntriesAreReadAgain(): void
     {
+        $this->needNobrFixtures();
         $p = $this->json('on', 'p=nobr_24.mkv&probe=1');
         $this->assertSame(0.167, $p['videoDelay']);
         $this->assertSame(2, $p['remuxRev']);
@@ -509,6 +520,7 @@ class RemuxHttpTest extends TestCase
 
     public function testStreamFromTheBeginningWhenTheLookupFailsIsAnUnknownStartNotTheOldCommand(): void
     {
+        $this->needNobrFixtures();
         // No cache entry and ffprobe does not answer: the file may be an undeclared reordering, which the old command would
         // serve 458 ms late with a hole in the sound. Unknown = 503, the player transcodes.
         touch(self::$work . '/flaky.flag');

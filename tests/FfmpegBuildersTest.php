@@ -121,6 +121,15 @@ class FfmpegBuildersTest extends TestCase
         $this->assertStringNotContainsString('-strict', buildFfmpegInputArgs('/m/a.mkv'), 'the transcode and HLS paths are untouched');
     }
 
+    public function testRemuxSecondInputHasNoInputQueueOption(): void
+    {
+        $cmd = buildRemuxCmd('/m/a.mkv', 0, true, 5.136, '/tmp/x.log', '', 4.92);
+        $this->assertSame(2, substr_count($cmd, ' -i '), 'picture and sound inputs');
+        $this->assertStringNotContainsString('-thread_queue_size', $cmd, 'ffmpeg 9 rejects it before -i');
+        $this->assertSame(2, substr_count($cmd, '-fflags +genpts+discardcorrupt -i '));
+        $this->assertStringContainsString('-map 1:a:0', $cmd);
+    }
+
     public function testRemuxShiftsTheDtsOnlyInRepairMode(): void
     {
         $fix = buildRemuxCmd('/m/a.mkv', 0, true, 5.136, '/tmp/x.log', '', 4.9, $this->fixInfo(4.9));
