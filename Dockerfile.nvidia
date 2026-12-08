@@ -8,6 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         php8.3-fpm \
         php8.3-sqlite3 \
         php8.3-cli \
+        php8.3-curl \
+        php8.3-gd \
         nginx \
         ffmpeg \
         curl \

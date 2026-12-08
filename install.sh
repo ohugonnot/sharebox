@@ -158,7 +158,7 @@ if [[ -z "$PHP_VER" ]]; then
     err "No supported PHP version found (8.1/8.2/8.3). Install PHP manually first."
 fi
 
-PACKAGES+=("php${PHP_VER}-fpm" "php${PHP_VER}-sqlite3" "php${PHP_VER}-mbstring")
+PACKAGES+=("php${PHP_VER}-fpm" "php${PHP_VER}-sqlite3" "php${PHP_VER}-mbstring" "php${PHP_VER}-curl" "php${PHP_VER}-gd")
 
 # apache2-utils for htpasswd
 if ! command -v htpasswd &>/dev/null; then

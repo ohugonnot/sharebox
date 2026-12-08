@@ -639,6 +639,11 @@ if (isset($_GET['web_search'])) {
 
 // ── Download web image, crop to 2:3 poster ratio, save locally ──
 if (isset($_GET['web_poster_save']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!function_exists('imagecreatefromstring')) {
+        http_response_code(500);
+        echo json_encode(['error' => 'the PHP gd extension is missing']);
+        exit;
+    }
     $input = json_decode(file_get_contents('php://input'), true);
     $imageUrl = $input['image_url'] ?? '';
     if (!$imageUrl || !filter_var($imageUrl, FILTER_VALIDATE_URL)) {
@@ -716,18 +721,19 @@ if (isset($_GET['web_poster_save']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
     imagecopyresampled($dst, $src, 0, 0, $cropX, $cropY, $dstW, $dstH, $cropW, $cropH);
     imagedestroy($src);
 
-    // Save to data/posters/
-    $posterDir = __DIR__ . '/../data/posters';
-    if (!is_dir($posterDir)) {
-        mkdir($posterDir, 0755, true);
-    }
-
+    $posterDir = poster_dir();
     $hash = substr(md5($imageUrl . microtime(true)), 0, 12);
     $filename = $hash . '.jpg';
     $filepath = $posterDir . '/' . $filename;
 
-    imagejpeg($dst, $filepath, 92);
+    $saved = (is_dir($posterDir) || @mkdir($posterDir, 0755, true)) && @imagejpeg($dst, $filepath, 92);
     imagedestroy($dst);
+    if (!$saved) {
+        poster_log('WEB_SAVE error | cannot write ' . $filepath);
+        http_response_code(500);
+        echo json_encode(['error' => 'cannot save poster']);
+        exit;
+    }
 
     // Build URL accessible from browser
     $posterUrl = '/share/poster.php?f=' . $filename;

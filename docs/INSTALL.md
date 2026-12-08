@@ -214,7 +214,7 @@ Use **Raspberry Pi OS Lite 64-bit** (Debian Bookworm base). The 64-bit image is 
 
 ```bash
 sudo apt update && sudo apt upgrade -y
-sudo apt install -y nginx ffmpeg php8.2-fpm php8.2-sqlite3 php8.2-mbstring git zip apache2-utils
+sudo apt install -y nginx ffmpeg php8.2-fpm php8.2-sqlite3 php8.2-mbstring php8.2-curl php8.2-gd git zip apache2-utils
 ```
 
 > If `php8.2-fpm` is not found, try `php-fpm` — Bookworm ships 8.2 by default.
@@ -403,7 +403,7 @@ The first visit to the login page creates `admin` with a random password (unless
 ### Manual installation
 
 ```bash
-sudo apt install -y git ffmpeg zip nginx php8.2-fpm php8.2-sqlite3 php8.2-mbstring apache2-utils
+sudo apt install -y git ffmpeg zip nginx php8.2-fpm php8.2-sqlite3 php8.2-mbstring php8.2-curl php8.2-gd apache2-utils
 
 sudo git clone https://github.com/ohugonnot/sharebox.git /var/www/sharebox
 sudo cp /var/www/sharebox/config.example.php /var/www/sharebox/config.php
