@@ -388,14 +388,14 @@ class AccessControlHttpTest extends TestCase
     {
         [$cookie, $csrf, $bobId] = $this->seedboxAdmin(0);
 
-        $r = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $bobId, 'password' => 'S3cret-pass!'], $cookie);
+        $r = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $bobId, 'password' => 'new-bob-pass'], $cookie);
 
         $this->assertTrue(json_decode($r['body'], true)['ok'] ?? false, $r['body']);
         $argv = file_get_contents(self::$stubDir . '/argv');
         $this->assertSame("/usr/local/bin/sharebox-setpass\nbob\n", $argv);
-        $this->assertSame('S3cret-pass!', file_get_contents(self::$stubDir . '/stdin'));
+        $this->assertSame('new-bob-pass', file_get_contents(self::$stubDir . '/stdin'));
         $hash = self::$app->db()->query("SELECT password_hash FROM users WHERE id = $bobId")->fetchColumn();
-        $this->assertTrue(password_verify('S3cret-pass!', $hash));
+        $this->assertTrue(password_verify('new-bob-pass', $hash));
     }
 
     public function testSeedboxWrapperFailureIsShownAndNothingIsChanged(): void
@@ -403,7 +403,7 @@ class AccessControlHttpTest extends TestCase
         [$cookie, $csrf, $bobId] = $this->seedboxAdmin(3);
         $oldHash = self::$app->db()->query("SELECT password_hash FROM users WHERE id = $bobId")->fetchColumn();
 
-        $r = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $bobId, 'password' => 'S3cret-pass!'], $cookie);
+        $r = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $bobId, 'password' => 'new-bob-pass'], $cookie);
 
         $this->assertStringContainsString('Mot de passe seedbox non mis à jour', json_decode($r['body'], true)['error'] ?? '');
         $this->assertSame($oldHash, self::$app->db()->query("SELECT password_hash FROM users WHERE id = $bobId")->fetchColumn());
@@ -415,12 +415,12 @@ class AccessControlHttpTest extends TestCase
         // 70: the user is not in the htpasswd file (the first admin, a header-provisioned user).
         [$cookie, $csrf, $bobId] = $this->seedboxAdmin(70);
 
-        $r = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $bobId, 'password' => 'S3cret-pass!'], $cookie);
+        $r = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $bobId, 'password' => 'new-bob-pass'], $cookie);
 
         $this->assertTrue(json_decode($r['body'], true)['ok'] ?? false, $r['body']);
         $this->assertSame("/usr/local/bin/sharebox-setpass\nbob\n", file_get_contents(self::$stubDir . '/argv'), 'the wrapper decides, for every seedbox-shaped name');
         $hash = self::$app->db()->query("SELECT password_hash FROM users WHERE id = $bobId")->fetchColumn();
-        $this->assertTrue(password_verify('S3cret-pass!', $hash));
+        $this->assertTrue(password_verify('new-bob-pass', $hash));
         $this->assertSame(1, (int)self::$app->db()->query("SELECT COUNT(*) FROM activity_logs WHERE event_type = 'admin_edit_user'")->fetchColumn());
     }
 
@@ -430,7 +430,7 @@ class AccessControlHttpTest extends TestCase
         [$cookie, $csrf, $bobId] = $this->seedboxAdmin(2);
         $oldHash = self::$app->db()->query("SELECT password_hash FROM users WHERE id = $bobId")->fetchColumn();
 
-        $r = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $bobId, 'password' => 'S3cret-pass!'], $cookie);
+        $r = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $bobId, 'password' => 'new-bob-pass'], $cookie);
 
         $this->assertStringContainsString('Mot de passe seedbox non mis à jour', json_decode($r['body'], true)['error'] ?? '');
         $this->assertSame($oldHash, self::$app->db()->query("SELECT password_hash FROM users WHERE id = $bobId")->fetchColumn());
@@ -442,12 +442,12 @@ class AccessControlHttpTest extends TestCase
         self::$app->addUser('John', 'john-pass', 'user'); // not creatable in the panel, but a trusted header or the config can make it
         $id = (int)self::$app->db()->query("SELECT id FROM users WHERE username = 'John'")->fetchColumn();
 
-        $r = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $id, 'password' => 'S3cret-pass!'], $cookie);
+        $r = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $id, 'password' => 'new-bob-pass'], $cookie);
 
         $this->assertTrue(json_decode($r['body'], true)['ok'] ?? false, $r['body']);
         $this->assertFileDoesNotExist(self::$stubDir . '/argv');
         $hash = self::$app->db()->query("SELECT password_hash FROM users WHERE id = $id")->fetchColumn();
-        $this->assertTrue(password_verify('S3cret-pass!', $hash));
+        $this->assertTrue(password_verify('new-bob-pass', $hash));
     }
 
     public function testFailedUpdateDoesNotPromoteTheUser(): void
@@ -455,7 +455,7 @@ class AccessControlHttpTest extends TestCase
         [$cookie, $csrf, $bobId] = $this->seedboxAdmin(3);
         $role = fn(int $id) => self::$app->db()->query("SELECT role FROM users WHERE id = $id")->fetchColumn();
 
-        $wrapperFails = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $bobId, 'role' => 'admin', 'password' => 'S3cret-pass!'], $cookie);
+        $wrapperFails = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $bobId, 'role' => 'admin', 'password' => 'new-bob-pass'], $cookie);
         $tooShort = self::$app->postJson('/admin.php?action=update_user', ['csrf_token' => $csrf, 'id' => $bobId, 'role' => 'admin', 'password' => 'short'], $cookie);
 
         $this->assertArrayHasKey('error', json_decode($wrapperFails['body'], true));
