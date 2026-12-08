@@ -37,6 +37,11 @@ write_site_conf() {
     SITE_CONF_PROPOSED="$STATE_DIR/proposed/$id"
     mkdir -p "$STATE_DIR/proposed"
     cat > "$SITE_CONF_PROPOSED"
+    # An earlier installer left its proposals next to the site file, where an include can load them.
+    if [[ "$(head -n1 "$1.new" 2>/dev/null)" == "$(head -n1 "$SITE_CONF_PROPOSED")" ]]; then
+        rm "$1.new"
+        info "Removed $1.new, left by an earlier installer: proposals now go to $STATE_DIR/proposed."
+    fi
     if [[ ! -e "$1" ]] || cmp -s "$1" "$SITE_CONF_PROPOSED" || sha256sum --status -c "$SITE_CONF_RECORD" 2>/dev/null; then
         cp "$SITE_CONF_PROPOSED" "$1"
         record_site_conf "$1"
@@ -51,13 +56,21 @@ record_site_conf() {
 }
 
 # Says what became of a kept site file $1; the rest of the arguments is the config test.
-# Older installers recorded no checksum and could leave a file the web server refuses: when
-# the test fails with such a file and passes with the new one, the new one takes over.
+# Older installers recorded no checksum and could leave a file the web server refuses, or one
+# that serves /share/ without a password: with such a file, the new one takes over when it
+# passes the test.
 settle_kept_site_conf() {
-    local conf="$1" aside
+    local conf="$1" aside fault=""
     shift
     [[ -n "$SITE_CONF_KEPT" ]] || return 0
-    if [[ ! -e "$SITE_CONF_RECORD" ]] && ! "$@" &>/dev/null; then
+    if [[ ! -e "$SITE_CONF_RECORD" ]]; then
+        if ! "$@" &>/dev/null; then
+            fault="failed the configuration test"
+        elif share_open_by_ip; then
+            fault="served /share/ without a password"
+        fi
+    fi
+    if [[ -n "$fault" ]]; then
         mkdir -p "$STATE_DIR/replaced"
         aside="$STATE_DIR/replaced/${SITE_CONF_PROPOSED##*/}.$(date +%Y%m%d-%H%M%S)"
         cp -p "$conf" "$aside"
@@ -65,7 +78,7 @@ settle_kept_site_conf() {
         if "$@" &>/dev/null; then
             record_site_conf "$conf"
             SITE_CONF_KEPT=""
-            warn "$conf came from an older installer and failed the configuration test: replaced by the new version. The old file is in $aside."
+            warn "$conf came from an older installer and $fault: replaced by the new version. The old file is in $aside."
             return 0
         fi
         cp -p "$aside" "$conf"
@@ -98,13 +111,21 @@ default_site_unused() {
 # over HTTP: which site is the default one depends on every other site file. The reload is
 # not instant, hence the retries.
 share_answers_by_ip() {
-    local reply
     for _ in 1 2 3 4 5 6; do
-        reply="$(timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/80 && printf "GET /share/ HTTP/1.0\r\n\r\n" >&3 && cat <&3' 2>/dev/null)" || true
-        [[ "$reply" == *'realm="ShareBox"'* ]] && return 0
+        [[ "$(reply_by_ip /share/)" == *'realm="ShareBox"'* ]] && return 0
         sleep 0.5
     done
     return 1
+}
+
+# True when the running web server, still on the site file as it was found, serves the login
+# page without the HTTP auth. The login page and not /share/: that one redirects when PHP runs.
+share_open_by_ip() {
+    [[ "$(reply_by_ip /share/login.php)" == "HTTP/1."?" 200"* ]]
+}
+
+reply_by_ip() {
+    timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/80 && printf "GET $0 HTTP/1.0\r\n\r\n" >&3 && cat <&3' "$1" 2>/dev/null || true
 }
 
 # --- Root check ---
@@ -344,7 +365,7 @@ if [[ "$WEB_SERVER" == "nginx" ]]; then
     NGINX_APPS_DIR="/etc/nginx/apps"
 
     # Check if using apps/ include pattern (swizzin-style)
-    if [[ -d "$NGINX_APPS_DIR" ]] && grep -rq "include.*apps" /etc/nginx/sites-enabled/ 2>/dev/null; then
+    if [[ -d "$NGINX_APPS_DIR" ]] && grep -Rq "include.*apps" /etc/nginx/sites-enabled/ 2>/dev/null; then
         NGINX_CONF="$NGINX_APPS_DIR/sharebox.conf"
         info "Detected apps/ include pattern, writing to $NGINX_CONF"
     fi
