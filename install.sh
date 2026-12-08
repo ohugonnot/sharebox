@@ -267,6 +267,7 @@ location = /share/favicon.svg {
 
 # Admin panel (protected)
 location ^~ /share {
+    absolute_redirect off;
     auth_basic "ShareBox";
     auth_basic_user_file ${HTPASSWD_FILE};
 
@@ -284,13 +285,15 @@ location ^~ /share {
         deny all;
     }
 
-    location ~ \.php\$ {
+    # Only these scripts are web entry points; every other .php is an include.
+    location ~ ^/share/(index|admin|login|logout|ctrl|poster|api/(active_torrents|netspeed_history|quota|speed|sysinfo|torrent_stats))\.php\$ {
         # PATH_INFO: php-fpm would run the script a '.php/x' URL ends in, past the denies above.
         if (!-f \$request_filename) { return 404; }
         include fastcgi_params;
         fastcgi_pass unix:${PHP_SOCK};
         fastcgi_param SCRIPT_FILENAME \$request_filename;
     }
+    location ~ \.php\$ { return 404; }
 
     index index.php;
     try_files \$uri \$uri/ =404;

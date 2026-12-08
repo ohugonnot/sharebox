@@ -432,6 +432,7 @@ server {
     }
 
     location ^~ /share {
+        absolute_redirect off;
         alias /var/www/sharebox;
         auth_basic "ShareBox";
         auth_basic_user_file /etc/sharebox.htpasswd;
@@ -443,13 +444,15 @@ server {
         location ~ ^/share/(tools|cron|docker|handlers|views|scripts|tests|vendor|docs)/ { deny all; }
         location ~ /\. { deny all; }
 
-        location ~ \.php$ {
+        # Only these scripts are web entry points; every other .php is an include.
+        location ~ ^/share/(index|admin|login|logout|ctrl|poster|api/(active_torrents|netspeed_history|quota|speed|sysinfo|torrent_stats))\.php$ {
             # PATH_INFO: php-fpm would run the script a '.php/x' URL ends in, past the denies above.
             if (!-f $request_filename) { return 404; }
             include fastcgi_params;
             fastcgi_pass unix:/run/php/php8.2-fpm.sock;
             fastcgi_param SCRIPT_FILENAME $request_filename;
         }
+        location ~ \.php$ { return 404; }
 
         index index.php;
         try_files $uri $uri/ =404;
@@ -482,7 +485,9 @@ sudo nginx -t && sudo systemctl reload nginx
 > **Untested variant.** The nginx setup is the supported one. The Apache config
 > below aliases the whole install directory under `/dl` and `/share`, which can
 > expose files such as `config.php` or `data/` if `AllowOverride`/`.htaccess` is
-> not honoured, and it has not been attacked the way the nginx one has. Check
+> not honoured, and it has not been attacked the way the nginx one has. On
+> Apache, include-only `.php` files (`functions.php`, `db.php`, ...) stay directly
+> reachable; nginx or Docker is the supported setup. Check
 > that `/share/data/share.db` and `/share/.git/config` answer 403 or 404 before
 > exposing it.
 

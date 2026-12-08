@@ -214,7 +214,7 @@ php /app/cron/backup_db.php 2>/dev/null || true
 chown www-data:www-data /data/share.db /data/share.db-wal /data/share.db-shm /data/share.db.bak 2>/dev/null || true
 
 # ── GPU detection report ─────────────────────────────────────────────────────
-echo "ShareBox ready (NVIDIA build) — http://localhost/share"
+echo "ShareBox ready (NVIDIA build): http://<host>:<port>/share/ (the port you published, 8080 by default)"
 if ffmpeg -encoders 2>/dev/null | grep -q h264_nvenc; then
     echo "  GPU: NVENC detected — hardware transcoding active"
 else
