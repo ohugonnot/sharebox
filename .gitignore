@@ -27,3 +27,4 @@ docker-compose.override.yml
 # Benchmark / workspace d'analyse (corpus privé de torrents + artefacts) — local only
 bench/
 .feature-loop/
+.playwright-mcp/

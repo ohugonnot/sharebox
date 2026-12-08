@@ -892,7 +892,9 @@ function plog(tag, msg, data) {
         // Convertit un texte de cue en span HTML safe (sanitize tags + escape entities)
         _renderCueHtml: function(txt) {
             if (!txt) return '';
-            var safe = txt.replace(/<(\/?(b|i|u|em|strong|s))\s*>/gi, '\x00$1\x01')
+            // \x00 and \x01 stand for '<' and '>' of allowed tags below: a cue must not bring its own.
+            var safe = txt.replace(/[\x00\x01]/g, '')
+                          .replace(/<(\/?(b|i|u|em|strong|s))\s*>/gi, '\x00$1\x01')
                           .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
                           .replace(/\x00/g,'<').replace(/\x01/g,'>');
             return '<span style="background:rgba(0,0,0,.78);color:#fff;padding:.2em .6em;border-radius:4px;line-height:1.4;display:inline-block;max-width:100%;word-break:break-word;white-space:pre-line">' + safe + '</span>';
@@ -1678,8 +1680,8 @@ function plog(tag, msg, data) {
             if (now - cwLastSave < 4000) return; // throttle: at most once per 4s
             cwLastSave = now;
             try {
-                var items = JSON.parse(localStorage.getItem(CW_KEY) || '[]');
-                var playUrl = base + '?' + (PLAYER_CONFIG.pp || '') + 'play=1';
+                items = JSON.parse(localStorage.getItem(CW_KEY) || '[]');
+                playUrl = base + '?' + (PLAYER_CONFIG.pp || '') + 'play=1';
                 var current = {
                     path: playUrl,
                     filename: originalTitle || document.title,

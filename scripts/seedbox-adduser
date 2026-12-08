@@ -18,6 +18,17 @@ fi
 
 USERNAME="$1"
 PASSWORD="$2"
+
+# Called by www-data through sudo: a newline in the password would add a second
+# "user:password" line for chpasswd (e.g. root:...).
+if ! [[ "$USERNAME" =~ ^[a-z0-9_][a-z0-9_-]{1,31}$ ]]; then
+    echo "Error: invalid user name."
+    exit 1
+fi
+if [[ "$PASSWORD" == *$'\n'* || "$PASSWORD" == *$'\r'* ]]; then
+    echo "Error: the password must not contain a line break."
+    exit 1
+fi
 STORAGE_BASE="/home/storage/users"
 USER_DIR="${STORAGE_BASE}/${USERNAME}"
 RTORRENT_SOCK="/var/run/rtorrent/${USERNAME}.sock"
@@ -109,7 +120,7 @@ Group=${USERNAME}
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStartPre=/bin/bash -c 'rm -f ${RTORRENT_SOCK}'
 ExecStart=/usr/local/bin/rtorrent -n -o import=${USER_DIR}/.rtorrent.rc
-ExecStartPost=+/bin/bash -c 'sleep 1 && chown ${USERNAME}:www-data ${RTORRENT_SOCK} && chmod 770 ${RTORRENT_SOCK}'
+ExecStartPost=/bin/bash -c 'sleep 1 && chgrp www-data ${RTORRENT_SOCK} && chmod 770 ${RTORRENT_SOCK}'
 ExecStop=/bin/bash -c 'kill -s INT \$MAINPID'
 Restart=on-failure
 RestartSec=10
@@ -145,7 +156,7 @@ chmod -R 770 "/var/www/rutorrent/share/users/${USERNAME}"
 
 # 6. Add to nginx htpasswd (ruTorrent) + ShareBox htpasswd
 echo "[6/7] Adding to auth files..."
-htpasswd -b /etc/nginx/.htpasswd "$USERNAME" "$PASSWORD"
+printf '%s\n' "$PASSWORD" | htpasswd -i /etc/nginx/.htpasswd "$USERNAME"
 
 # 7. Wait and verify
 echo "[7/7] Verifying..."
@@ -154,10 +165,10 @@ if systemctl is-active --quiet "rtorrent@${USERNAME}.service"; then
     echo ""
     echo "=== User $USERNAME created successfully ==="
     echo ""
-    echo "  ruTorrent:  https://dn40904.seedhost.eu/"
-    echo "  ShareBox:   https://dn40904.seedhost.eu/share/"
+    echo "  ruTorrent:  https://$(hostname -f)/"
+    echo "  ShareBox:   https://$(hostname -f)/share/"
     echo "  Login:      $USERNAME / $PASSWORD"
-    echo "  SFTP:       sftp://${USERNAME}@dn40904.seedhost.eu"
+    echo "  SFTP:       sftp://${USERNAME}@$(hostname -f)"
     echo "  Peer port:  ${PEER_PORT}"
     echo "  Directories:"
     echo "    Downloads: ${USER_DIR}/downloads"

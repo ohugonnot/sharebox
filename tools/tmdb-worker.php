@@ -13,6 +13,11 @@
  *   5. Respects human choices: __none__ = user disabled poster, never overwrite
  */
 
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
 require_once __DIR__ . '/../db.php';
 require_once __DIR__ . '/../functions.php';
 

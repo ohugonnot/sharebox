@@ -176,7 +176,7 @@ def main():
     raid_path = conf['RAID_DOWNLOADS']
     QB_URL    = conf.get('QBITTORRENT_URL', 'http://127.0.0.1:8181')
     QB_USER   = conf.get('QBITTORRENT_USER', 'ropixv2')
-    QB_PASS   = conf.get('QBITTORRENT_PASS', 'Lip8NebW8Z8HrbX')
+    QB_PASS   = conf.get('QBITTORRENT_PASS', '')
 
     qb_login()
     torrents = json.loads(qb_request('/api/v2/torrents/info'))

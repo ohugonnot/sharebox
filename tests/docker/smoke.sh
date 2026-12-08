@@ -179,4 +179,11 @@ code="$(http_code "http://127.0.0.1:$PORT/dl/browse")"
 [ "$code" = 404 ] || fail "/dl/browse returned $code with real media and DEMO_DATA=true, expected 404"
 ok "demo on real media: nothing shared, /dl/browse = 404"
 
+# --- 9: a media dir given without a trailing slash must still end with one in BASE_PATH ---
+start nomediaslash -e SHAREBOX_MEDIA_DIR=/media -e SHAREBOX_ADMIN_PASS=smoke-test-pass-1
+wait_healthy "$CNAME" 90 || fail "container not healthy with SHAREBOX_MEDIA_DIR=/media"
+docker exec "$CNAME" grep -qF "define('BASE_PATH', '/media/');" /app/config.php \
+    || fail "BASE_PATH lacks its trailing slash: $(docker exec "$CNAME" grep BASE_PATH /app/config.php)"
+ok "SHAREBOX_MEDIA_DIR=/media gives BASE_PATH '/media/'"
+
 echo "All smoke checks passed."

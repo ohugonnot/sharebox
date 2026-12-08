@@ -33,13 +33,24 @@ if (!subtitle_ondemand_allowed((int)@filesize($resolvedPath)) && !subtitle_preca
         http_response_code(500);
         exit;
     }
-    $want = [$trackIdx];
+    // Only a text track the probe knows is worth a whole-file read: any other index would launch a worker for nothing.
+    $textTracks = [];
     $pc = $db->prepare("SELECT result FROM probe_cache WHERE path = :p AND mtime = :m");
     $pc->execute([':p' => $resolvedPath, ':m' => $mtime]);
     if ($pr = $pc->fetch()) {
-        $want = subtitle_precache_missing($db, $resolvedPath, (int)$mtime, subtitle_precache_text_tracks(subtitle_probe_reclassify((json_decode($pr['result'], true) ?: [])['subtitles'] ?? [])));
-        if (!in_array($trackIdx, $want, true)) $want[] = $trackIdx;
+        $textTracks = subtitle_precache_text_tracks(subtitle_probe_reclassify((json_decode($pr['result'], true) ?: [])['subtitles'] ?? []));
     }
+    if (!in_array($trackIdx, $textTracks, true)) {
+        http_response_code(404);
+        exit;
+    }
+    if (!subtitle_precache_slot_free()) {
+        http_response_code(503);
+        header('Retry-After: 15');
+        exit;
+    }
+    $want = subtitle_precache_missing($db, $resolvedPath, (int)$mtime, $textTracks);
+    if (!in_array($trackIdx, $want, true)) $want[] = $trackIdx;
     @touch($lockPath);
     shell_exec(subtitle_precache_spawn_cmd($resolvedPath, (int)$mtime, $want, DB_PATH, $lockPath, ffmpeg_log_path()));
     stream_log('SUBTITLE bg-precache | tracks=' . implode(',', $want) . ' | huge file | ' . basename($resolvedPath));
@@ -54,13 +65,22 @@ if (subtitle_precache_running($lockPath)) {
 
 // Pas de cache — extraction complète (le pré-cache background du probe n'a pas encore fini)
 // Le JS affichera "Chargement sous-titres..." en attendant
+// A whole-file read like the pre-cache's: it shares its slots, so that a flood of requests cannot run unbounded ffmpegs.
+$extractSlot = subtitle_precache_acquire_slot();
+if (!$extractSlot) {
+    http_response_code(503);
+    header('Retry-After: 4');
+    exit;
+}
 stream_log('SUBTITLE extract | track=' . $trackIdx . ' | ' . basename($resolvedPath));
 $logFile = ffmpeg_log_path();
 ob_start();
-$cmd = 'timeout ' . SUBTITLE_EXTRACT_TIMEOUT . ' ffmpeg -i ' . escapeshellarg($resolvedPath)
+$cmd = 'timeout ' . SUBTITLE_EXTRACT_TIMEOUT . ' ffmpeg' . ffmpeg_input_guard() . ' -i ' . escapeshellarg($resolvedPath)
     . ' -map 0:s:' . $trackIdx . ' -f webvtt pipe:1 -loglevel error 2>>' . escapeshellarg($logFile);
 passthru($cmd, $rc);
 $vtt = ob_get_clean();
+flock($extractSlot, LOCK_UN);
+fclose($extractSlot);
 if ($rc !== 0) {
     // ffmpeg cut by the timeout or crashed: the output is truncated. Never hand half a subtitle to the player as if it was whole.
     stream_log('SUBTITLE extract failed | rc=' . $rc . ' | track=' . $trackIdx . ' | ' . basename($resolvedPath));

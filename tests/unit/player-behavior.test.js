@@ -25,7 +25,6 @@ async function answerKeyframe(p, body, status) {
 }
 async function jumpTo(p, frac) { await p.clickBar(frac); await p.tick(900); }   // debounce 600 ms
 const lastSrc = (p) => p.video.srcs[p.video.srcs.length - 1];
-async function playAt(p, frac) { await p.playing(120); await jumpTo(p, frac); }
 
 test('a transient keyframe failure (busy) transcodes this start only: not confirmed, not saved, not carried to the next jump', async () => {
   const p = await started();

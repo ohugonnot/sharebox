@@ -95,8 +95,19 @@ if ($link['expires_at'] !== null && strtotime($link['expires_at']) < time()) {
     exit;
 }
 
+// A limited file link counts a stream as one download per session (count_stream_download()). The session is read first,
+// so that a viewer already counted keeps the player, subtitles and streams after the link used up its limit.
+$limitedFile = $link['max_downloads'] !== null && is_file($link['path']);
+$streamRequest = in_array($_GET['stream'] ?? '', ['1', 'remux', 'transcode', 'hls'], true);
+$sessionCountedStream = false;
+if ($limitedFile && ($streamRequest || isset($_COOKIE[session_name()]))) {
+    session_start();
+    $sessionCountedStream = !empty($_SESSION['stream_counted_' . $token]);
+}
+
 // Vérifier la limite de téléchargements
-if ($link['max_downloads'] !== null && (int)$link['download_count'] >= (int)$link['max_downloads']) {
+// On a folder link only the ZIP is counted, so only the ZIP is refused: browsing and streaming stay open.
+if ($link['max_downloads'] !== null && !$sessionCountedStream && ($limitedFile || ($_GET['zip'] ?? '') === '1') && (int)$link['download_count'] >= (int)$link['max_downloads']) {
     stream_log('ACCESS 410 | token=' . $token . ' | max_downloads reached (' . $link['download_count'] . '/' . $link['max_downloads'] . ')');
     http_response_code(410);
     afficher_erreur('Lien épuisé', 'Ce lien a atteint sa limite de téléchargements.');
@@ -111,9 +122,17 @@ if (!file_exists($link['path'])) {
     exit;
 }
 
+clearstatcache(true); // the realpath cache would keep the pre-swap target of a link root for minutes
+if (!link_root_is_intact($link['path'], BASE_PATH, $link['created_by'] ?? null)) {
+    stream_log('ACCESS 403 | token=' . $token . ' | link root is no longer under the library: ' . $link['path']);
+    http_response_code(403);
+    afficher_erreur('Accès interdit', 'Ce chemin n\'est pas autorisé.');
+    exit;
+}
+
 // Gestion du mot de passe (via session pour ne pas redemander à chaque clic)
 if ($link['password_hash'] !== null) {
-    session_start();
+    if (session_status() !== PHP_SESSION_ACTIVE) session_start();
     $sessionKey = 'share_auth_' . $token;
 
     if (isset($_SESSION[$sessionKey]) && $_SESSION[$sessionKey] === true) {
@@ -146,13 +165,23 @@ if ($link['password_hash'] !== null) {
 // Capturer les données session nécessaires avant de libérer le verrou.
 // Sans session_write_close(), chaque requête HLS (~5s) bloque toutes les autres requêtes PHP.
 $cachedSessionUser = (session_status() === PHP_SESSION_ACTIVE) ? ($_SESSION['sharebox_user'] ?? null) : null;
-if (session_status() === PHP_SESSION_ACTIVE) session_write_close();
+// HEAD and the player's slot check (transcode only) are not downloads. The session stays open until the count, which it serializes.
+$streamCountsNow = $limitedFile && $streamRequest && !$sessionCountedStream && ($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'HEAD'
+    && !(isset($_GET['slotcheck']) && $_GET['stream'] === 'transcode');
+if (session_status() === PHP_SESSION_ACTIVE && !$streamCountsNow) session_write_close();
 
 // Sous-chemin dans le dossier partagé (pour la navigation)
 $subPath = $_GET['p'] ?? '';
 // Fix double-encoding: only when %25 detected (literal '%' was double-encoded)
 if (str_contains($subPath, '%25')) {
     $subPath = rawurldecode($subPath);
+}
+// is_path_within() accepts NVME_PATH: a '..' hop out of the share would land there.
+if (preg_match('#(^|/)\.\.(/|$)#', $subPath) || str_contains($subPath, "\0")) { // realpath() throws on a NUL byte
+    stream_log('ACCESS 403 | token=' . $token . ' | dot-dot segment: ' . $subPath);
+    http_response_code(403);
+    afficher_erreur('Accès interdit', 'Ce chemin n\'est pas autorisé.', lien_retour($token, $subPath, false));
+    exit;
 }
 
 // Calculer le chemin réel demandé
@@ -251,6 +280,13 @@ if (is_file($resolvedPath)) {
         }
     }
 
+    // ffmpeg and ffprobe open whatever a playlist or a concat file names: only plain media goes in.
+    if ((isset($_GET['probe']) || isset($_GET['subtitle']) || isset($_GET['keyframe']) || isset($_GET['keyframe_thumb']))
+        && get_stream_mime(strtolower(pathinfo($resolvedPath, PATHINFO_EXTENSION))) === null) {
+        http_response_code(404);
+        exit;
+    }
+
     // Probe : retourne les pistes audio/sous-titres en JSON (pour le player)
     if (isset($_GET['probe']) && $_GET['probe'] === '1') {
         require __DIR__ . '/handlers/probe.php';
@@ -270,23 +306,28 @@ if (is_file($resolvedPath)) {
     if (isset($_GET['keyframe_thumb'])) {
         $t = max(0, min(86400, (float)$_GET['keyframe_thumb']));
         if (!$resolvedPath || !file_exists($resolvedPath)) { http_response_code(204); exit; }
-        $cmd = 'timeout 8 ffmpeg -hide_banner -loglevel error -ss ' . escapeshellarg(sprintf('%.3f', $t))
+        $thumbSlot = acquireThumbSlot();
+        if (!$thumbSlot) { http_response_code(204); exit; }
+        $cmd = 'timeout 8 ffmpeg -hide_banner -loglevel error' . ffmpeg_input_guard() . ' -ss ' . escapeshellarg(sprintf('%.3f', $t))
              . ' -i ' . escapeshellarg($resolvedPath)
              . ' -vframes 1 -vf ' . escapeshellarg('scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2')
              . ' -q:v 8 -f image2pipe -vcodec mjpeg pipe:1';
         $desc = [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
         $proc = proc_open($cmd, $desc, $pipes);
-        if (!$proc) { http_response_code(204); exit; }
+        if (!$proc) { releaseProbeSlot($thumbSlot); http_response_code(204); exit; }
         $jpeg = stream_get_contents($pipes[1]);
         stream_get_contents($pipes[2]); // évite le blocage pipe stderr sous charge
         fclose($pipes[1]); fclose($pipes[2]);
         $ret = proc_close($proc);
+        releaseProbeSlot($thumbSlot);
         if ($ret !== 0 || !$jpeg) { http_response_code(204); exit; }
         header('Content-Type: image/jpeg');
         header('Cache-Control: max-age=300');
         echo $jpeg;
         exit;
     }
+
+    if ($streamCountsNow) count_stream_download($db, $link, $token);
 
     // Mode streaming natif : sert le fichier brut (audio uniquement, ou fallback)
     if (isset($_GET['stream']) && $_GET['stream'] === '1') {
@@ -409,7 +450,17 @@ if (is_dir($resolvedPath)) {
             && !isset($_GET['folder_type_set']) && !isset($_GET['ai_recheck'])
             && !isset($_GET['tmdb_reload']) && !isset($_GET['web_search'])
             && !isset($_GET['web_poster_save']);
-        if (!$readOnlyPosters && !is_admin()) {
+        // Session only: /dl/ has no HTTP auth in front, so a trusted header here is client-chosen (browse.php has).
+        if (!$readOnlyPosters && !is_admin(defined('SHAREBOX_BROWSE_ENTRY'))) {
+            http_response_code(403);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['error' => 'forbidden']);
+            exit;
+        }
+        // A cross-site request cannot add a custom header without a preflight, which nothing here answers.
+        $isPosterWrite = isset($_GET['tmdb_set']) || isset($_GET['folder_type_set']) || isset($_GET['ai_recheck'])
+            || isset($_GET['tmdb_reload']) || isset($_GET['web_poster_save']);
+        if ($isPosterWrite && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') !== 'sharebox') {
             http_response_code(403);
             header('Content-Type: application/json; charset=utf-8');
             echo json_encode(['error' => 'forbidden']);
@@ -420,31 +471,46 @@ if (is_dir($resolvedPath)) {
 
     // Mode ZIP : télécharger tout le dossier en un seul fichier
     if (isset($_GET['zip']) && $_GET['zip'] === '1') {
+        $safeZipName = preg_replace('/[\r\n\0]/', '', basename($resolvedPath) . '.zip');
+        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'HEAD') {
+            header('Content-Type: application/zip');
+            header('Content-Disposition: attachment; filename="' . addcslashes($safeZipName, '"\\') . '"');
+            exit;
+        }
         stream_log('ZIP start | ' . basename($resolvedPath));
+        // Before the walk: the walk is the costly part, anonymous holders of a link must not run it in parallel without bound.
+        [$zipSlot, $zipQueued] = acquireStreamSlot();
+        register_shutdown_function(function () use (&$zipSlot) { releaseStreamSlot($zipSlot); });
         $maxZipSize = defined('MAX_ZIP_SIZE') ? MAX_ZIP_SIZE : 10 * 1024 * 1024 * 1024;
-        if (dir_size($resolvedPath) > $maxZipSize) {
+        $maxZipFiles = defined('MAX_ZIP_FILES') ? MAX_ZIP_FILES : 50000;
+        [$zipFiles, $zipTotalSize] = zip_file_list($resolvedPath, $basePath, $maxZipFiles, $maxZipSize);
+        if (!$zipFiles) {
+            http_response_code(404);
+            afficher_erreur('Dossier vide', 'Ce dossier ne contient aucun fichier à télécharger.', lien_retour($token, $subPath, false));
+            exit;
+        }
+        if ($zipTotalSize > $maxZipSize || count($zipFiles) > $maxZipFiles) {
             http_response_code(413);
             afficher_erreur('Trop volumineux', 'Ce dossier dépasse la limite autorisée pour le téléchargement ZIP.');
             exit;
         }
 
-        $zipName = basename($resolvedPath) . '.zip';
         $parentDir = dirname($resolvedPath);
-        $baseName = basename($resolvedPath);
+        $zipList = tempnam(sys_get_temp_dir(), 'sb_zip_');
+        file_put_contents($zipList, implode("\n", $zipFiles) . "\n");
+        register_shutdown_function(function () use ($zipList) { @unlink($zipList); });
 
-        // Bound concurrency + cap runtime: a ZIP walks and compresses a whole
-        // directory tree, so treat it like a streaming job (503 if saturated)
-        // and wrap it in `timeout` so a huge/slow tree can't hold the slot forever.
-        [$zipSlot, $zipQueued] = acquireStreamSlot();
-        register_shutdown_function(function () use (&$zipSlot) { releaseStreamSlot($zipSlot); });
+        // Counted once the ZIP is known to be servable, so a refused or empty one does not use a download.
+        if ($link['max_downloads'] !== null) count_stream_download($db, $link, $token);
 
         header('Content-Type: application/zip');
-        $safeZipName = preg_replace('/[\r\n\0]/', '', $zipName);
         header('Content-Disposition: attachment; filename="' . addcslashes($safeZipName, '"\\') . '"');
         header('X-Accel-Buffering: no');
 
+        // The timeout keeps a huge/slow tree from holding the slot forever.
         $zipTimeout = defined('ZIP_TIMEOUT') ? (int)ZIP_TIMEOUT : 3600;
-        $zipCmd = 'cd ' . escapeshellarg($parentDir) . ' && zip -r -0 - ' . escapeshellarg($baseName) . ' -x ' . escapeshellarg('*.meta');
+        // The list goes on stdin: a name starting with '-' is a file there, not an option.
+        $zipCmd = 'cd ' . escapeshellarg($parentDir) . ' && zip -0 - -@ < ' . escapeshellarg($zipList);
         passthru('timeout ' . $zipTimeout . ' sh -c ' . escapeshellarg($zipCmd));
         exit;
     }
@@ -465,6 +531,25 @@ exit;
 // ============================================================================
 // FONCTIONS
 // ============================================================================
+
+/**
+ * Counts the session's first stream of a limited file link as one download, atomically: when the
+ * limit is already used up the stream is refused. Closes the session, which carries the mark.
+ */
+function count_stream_download(PDO $db, array $link, string $token): void {
+    $updated = $db->prepare("UPDATE links SET download_count = download_count + 1 WHERE id = :id AND download_count < max_downloads");
+    $updated->execute([':id' => $link['id']]);
+    if ($updated->rowCount() === 0) {
+        stream_log('ACCESS 410 | token=' . $token . ' | max_downloads reached (stream)');
+        http_response_code(410);
+        afficher_erreur('Lien épuisé', 'Ce lien a atteint sa limite de téléchargements.');
+        exit;
+    }
+    $_SESSION['stream_counted_' . $token] = true;
+    session_write_close();
+    $db->prepare("INSERT INTO download_logs (link_id, ip) VALUES (?, ?)")
+       ->execute([(int)$link['id'], $_SERVER['REMOTE_ADDR'] ?? '']);
+}
 
 /**
  * Retourne le CSS commun pour toutes les pages publiques
@@ -1232,7 +1317,7 @@ function togglePoster(card, folderName) {
         var url = BASE_URL + '?' + SUB_PATH + 'tmdb_set=1';
         fetch(url, {
             method: 'POST', credentials: 'same-origin',
-            headers: {'Content-Type':'application/json'},
+            headers: {'Content-Type':'application/json', 'X-Requested-With':'sharebox'},
             body: JSON.stringify({folder: folderName, poster_url: null, tmdb_id: 0, title: '', overview: ''})
         }).then(function(){
             delete card.dataset.posterHidden;
@@ -1247,7 +1332,7 @@ function togglePoster(card, folderName) {
 function reloadAllPosters() {
     if (!confirm('Supprimer le cache posters de ce dossier et tout re-chercher sur TMDB ?')) return;
     var url = BASE_URL + '?' + SUB_PATH + 'tmdb_reload=1';
-    fetch(url, {method:'POST', credentials:'same-origin'})
+    fetch(url, {method:'POST', credentials:'same-origin', headers:{'X-Requested-With':'sharebox'}})
         .then(function(r){ return r.json(); })
         .then(function(d){
             if (d.success) location.reload();
@@ -1629,7 +1714,7 @@ function openPosterPicker(folderName) {
                 fetch(BASE_URL + '?' + SUB_PATH + 'web_poster_save=1', {
                     method: 'POST',
                     credentials: 'same-origin',
-                    headers: {'Content-Type': 'application/json'},
+                    headers: {'Content-Type': 'application/json', 'X-Requested-With': 'sharebox'},
                     body: JSON.stringify({image_url: r.poster_w300})
                 })
                 .then(function(resp){ return resp.json(); })
@@ -1689,7 +1774,7 @@ function selectPoster(folderName, posterUrl, tmdbId, title, overview, year, rati
     fetch(url, {
         method: 'POST',
         credentials: 'same-origin',
-        headers: {'Content-Type':'application/json'},
+        headers: {'Content-Type':'application/json', 'X-Requested-With':'sharebox'},
         body: JSON.stringify({folder: folderName, poster_url: posterUrl, tmdb_id: tmdbId, title: title, overview: overview || '', year: year || null, rating: rating || 0})
     }).then(function(r){ if (!r.ok) throw new Error(r.status); })
     .catch(function(){
@@ -1918,7 +2003,7 @@ function setFolderType(folderName, type, card) {
     var url = BASE_URL + '?' + SUB_PATH + 'folder_type_set=1';
     fetch(url, {
         method: 'POST', credentials: 'same-origin',
-        headers: {'Content-Type':'application/json'},
+        headers: {'Content-Type':'application/json', 'X-Requested-With':'sharebox'},
         body: JSON.stringify({folder: folderName, folder_type: type})
     }).then(function(r){ return r.json(); }).then(function(d){
         if (d.success && card) {
@@ -1931,7 +2016,7 @@ function requestAIRecheck(name) {
     var url = BASE_URL + '?' + SUB_PATH + 'ai_recheck=1';
     fetch(url, {
         method: 'POST', credentials: 'same-origin',
-        headers: {'Content-Type':'application/json'},
+        headers: {'Content-Type':'application/json', 'X-Requested-With':'sharebox'},
         body: JSON.stringify({name: name})
     }).then(function(r){ return r.json(); }).then(function(d){
         if (d.success) {

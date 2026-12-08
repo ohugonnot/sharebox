@@ -48,11 +48,12 @@ docker compose exec sharebox cat /data/initial-admin-password
 | `SHAREBOX_ADMIN_PASS` | random | If unset, 16 hex characters are generated and printed in a banner in `docker logs`, at first start only |
 | Weak password | refused | `changeme`, `sharebox`, `admin`, `password`, or fewer than 8 characters: the container exits with code 1 at first start; later starts only log a warning |
 | `SHAREBOX_PORT` | `8080` | Host port, used as `${SHAREBOX_PORT:-8080}` in `docker-compose.yml` |
+| `SHAREBOX_TRUSTED_PROXIES` | unset | Comma-separated IPs or CIDRs of your reverse proxy. Only then is the client address read from `X-Forwarded-For` (see the reverse proxy section) |
 | `PUID` / `PGID` | unset | Optional; match the host owner of bind-mounted `/data` and media |
 | Healthcheck | built into the image | `docker ps` shows `healthy` once the app answers |
 | `/data` | named volume | Database and poster cache; see the bind mount alternative below |
 
-The generated password is printed once, at first start. Read it with `docker compose logs sharebox | grep -i password`; it is also saved (root-only, mode 0600) in `/data/initial-admin-password`, which survives container recreation.
+The generated password is printed once, at first start. Read it with `docker compose logs sharebox | grep -i password`; it is also saved (root-only, mode 0600) in `/data/initial-admin-password`, which survives container recreation. Once the admin password has been changed, the next container start deletes that file.
 
 ### Use your own media
 
@@ -177,6 +178,9 @@ server {
     location ^~ /dl/ {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_buffering off;
         proxy_read_timeout 3600s;
     }
@@ -188,6 +192,8 @@ sudo ln -s /etc/nginx/sites-available/sharebox /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d your.domain.com
 ```
+
+Behind a proxy, every visitor reaches ShareBox from the proxy's address, so the login and share-password lockouts (per client address) would hit everybody at once. Start the container with `SHAREBOX_TRUSTED_PROXIES` set to the address the proxy connects from (for example `172.18.0.1`, or `127.0.0.1` for a proxy on the same host with host networking): ShareBox then reads the client address from `X-Forwarded-For`, and only when the request comes from one of those addresses. Every proxied location must set `X-Forwarded-For` as in the snippet above (`/share` and `/dl/`): a location that does not lets the client's own header through, and that client can then pick its own address and dodge the `/dl/` share-password lockout. Leave it unset if clients reach the container directly: a client could otherwise choose its own address.
 
 </details>
 
@@ -208,7 +214,7 @@ Use **Raspberry Pi OS Lite 64-bit** (Debian Bookworm base). The 64-bit image is 
 
 ```bash
 sudo apt update && sudo apt upgrade -y
-sudo apt install -y nginx ffmpeg php8.2-fpm php8.2-sqlite3 php8.2-mbstring git apache2-utils
+sudo apt install -y nginx ffmpeg php8.2-fpm php8.2-sqlite3 php8.2-mbstring git zip apache2-utils
 ```
 
 > If `php8.2-fpm` is not found, try `php-fpm` — Bookworm ships 8.2 by default.
@@ -251,6 +257,12 @@ sudo htpasswd -c /etc/sharebox.htpasswd admin
 > `REMOTE_USER`) in `config.php`. The `htpasswd` step below is only needed for
 > this proxy-auth mode. If a logged-in username matches `ADMIN_USER`, it gets the
 > `admin` role; everyone else is a regular `user`.
+>
+> Wire the header only where the proxy has authenticated the request: set
+> `fastcgi_param REMOTE_USER $remote_user;` inside the `auth_basic` location, and
+> leave it empty (or unset) in the public `/dl/` location. Anywhere the header can
+> be set by the client or left over from another location, a visitor can pick
+> their own identity.
 
 ### Nginx config
 
@@ -382,12 +394,16 @@ If the CA template isn't available yet, add the container manually:
 curl -fsSL https://raw.githubusercontent.com/ohugonnot/sharebox/master/install.sh | sudo bash
 ```
 
-Prompts for media path, admin credentials, and web server choice. Installs everything and configures nginx or Apache automatically.
+Prompts for media path, admin credentials, and web server choice. It needs a terminal (no unattended mode): with `curl ... | sudo bash` the questions are read from `/dev/tty`, and without one it stops with an error. Installs everything and configures nginx or Apache automatically.
+
+### First admin password
+
+The first visit to the login page creates `admin` with a random password (unless `SHAREBOX_ADMIN_USER` and `SHAREBOX_ADMIN_PASS` are set). It is written to `data/initial-admin-password` next to `share.db` (mode 0600, not in the web server log): `sudo cat /var/www/sharebox/data/initial-admin-password`. The file is deleted once the admin password has been changed.
 
 ### Manual installation
 
 ```bash
-sudo apt install -y git ffmpeg nginx php8.2-fpm php8.2-sqlite3 php8.2-mbstring apache2-utils
+sudo apt install -y git ffmpeg zip nginx php8.2-fpm php8.2-sqlite3 php8.2-mbstring apache2-utils
 
 sudo git clone https://github.com/ohugonnot/sharebox.git /var/www/sharebox
 sudo cp /var/www/sharebox/config.example.php /var/www/sharebox/config.php
@@ -422,14 +438,21 @@ server {
 
         location ^~ /share/data { deny all; }
 
+        # Internal code and dotfiles are not web entry points. Keep these above the
+        # .php rule: the first matching regex location wins.
+        location ~ ^/share/(tools|cron|docker|handlers|views|scripts|tests|vendor|docs)/ { deny all; }
+        location ~ /\. { deny all; }
+
         location ~ \.php$ {
+            # PATH_INFO: php-fpm would run the script a '.php/x' URL ends in, past the denies above.
+            if (!-f $request_filename) { return 404; }
             include fastcgi_params;
             fastcgi_pass unix:/run/php/php8.2-fpm.sock;
             fastcgi_param SCRIPT_FILENAME $request_filename;
         }
 
         index index.php;
-        try_files $uri $uri/ /share/index.php?$query_string;
+        try_files $uri $uri/ =404;
     }
 
     location ~ "^/dl/([a-z0-9][a-z0-9-]{1,50})$" {
@@ -455,6 +478,13 @@ sudo nginx -t && sudo systemctl reload nginx
 
 <details>
 <summary>Apache config</summary>
+
+> **Untested variant.** The nginx setup is the supported one. The Apache config
+> below aliases the whole install directory under `/dl` and `/share`, which can
+> expose files such as `config.php` or `data/` if `AllowOverride`/`.htaccess` is
+> not honoured, and it has not been attacked the way the nginx one has. Check
+> that `/share/data/share.db` and `/share/.git/config` answer 403 or 404 before
+> exposing it.
 
 ```apache
 Alias /share /var/www/sharebox

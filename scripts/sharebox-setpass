@@ -1,0 +1,51 @@
+#!/bin/bash
+# Set the nginx basic-auth password of one seedbox user.
+# Run by www-data through sudo, so everything it receives is untrusted:
+# the user name is validated and the password comes from stdin (not from argv).
+# Exit codes: 0 done, 70 the user is not in the htpasswd file (not a seedbox login: the
+# admin panel then updates ShareBox only), 1 anything else. Keep 70 for that case alone:
+# it is above any signal number, which a caller sees as the exit status of a killed child.
+
+set -e
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+HTPASSWD_FILE="/etc/nginx/.htpasswd"
+
+if [ "$EUID" -ne 0 ]; then
+    echo "Ce script doit être lancé en root." >&2
+    exit 1
+fi
+
+if [ "$#" -ne 1 ]; then
+    echo "Usage: sharebox-setpass <username>  (password on stdin)" >&2
+    exit 1
+fi
+
+USERNAME="$1"
+if ! [[ "$USERNAME" =~ ^[a-z0-9_][a-z0-9_-]{1,31}$ ]]; then
+    echo "Error: invalid user name." >&2
+    exit 1
+fi
+
+# One line, no CR: htpasswd -i would otherwise store a different password than the one given.
+IFS= read -r PASSWORD || true
+if IFS= read -r _extra || [ -n "$_extra" ]; then
+    echo "Error: the password must be a single line." >&2
+    exit 1
+fi
+if [ -z "$PASSWORD" ] || [[ "$PASSWORD" == *$'\r'* ]]; then
+    echo "Error: empty password or carriage return in the password." >&2
+    exit 1
+fi
+
+# A missing or unreadable file is a broken setup, not an unknown user.
+[ -f "$HTPASSWD_FILE" ] && [ -r "$HTPASSWD_FILE" ] || { echo "Error: $HTPASSWD_FILE is not readable." >&2; exit 1; }
+
+# htpasswd would add an unknown name as a new login: only existing entries may change.
+if ! grep -q "^${USERNAME}:" "$HTPASSWD_FILE" 2>/dev/null; then
+    echo "Error: unknown user." >&2
+    exit 70
+fi
+
+printf '%s\n' "$PASSWORD" | htpasswd -i "$HTPASSWD_FILE" "$USERNAME" >/dev/null 2>&1 || exit 1

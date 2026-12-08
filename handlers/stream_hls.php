@@ -63,11 +63,36 @@ if ($mime && str_starts_with($mime, 'video/')) {
 
     // Lancer ffmpeg HLS si pas déjà actif
     // flock protège contre les requêtes concurrentes qui lanceraient deux ffmpeg
-    if (!is_dir($hlsDir)) mkdir($hlsDir, 0755, true);
+    $createdHlsDir = !is_dir($hlsDir);
+    if ($createdHlsDir) mkdir($hlsDir, 0755, true);
     $startupLock = fopen($hlsDir . '/.startup.lock', 'c');
+    // A request refused before it starts ffmpeg (UHD busy, no slot) must not leave its empty directory in the cache.
+    register_shutdown_function(function () use (&$createdHlsDir, $hlsDir, $pidFile) {
+        if ($createdHlsDir && !is_file($pidFile)) {
+            @unlink($hlsDir . '/.startup.lock');
+            @rmdir($hlsDir);
+        }
+    });
     if ($startupLock) {
         flock($startupLock, LOCK_EX);
-    } else {
+        // The refused request that held the lock before us removed the directory with it (and another request may have
+        // created it again): what we hold must be the file the path names now, else lock again.
+        for ($relock = 0; $startupLock && $relock < 50; $relock++) {
+            clearstatcache(true); // PHP < 8.3 would answer from a cache that still sees the removed directory
+            $held = fstat($startupLock);
+            $current = @stat($hlsDir . '/.startup.lock');
+            if ($current !== false && $current['ino'] === $held['ino'] && $current['dev'] === $held['dev']) break;
+            fclose($startupLock);
+            if (!is_dir($hlsDir) && @mkdir($hlsDir, 0755, true)) $createdHlsDir = true;
+            $startupLock = fopen($hlsDir . '/.startup.lock', 'c');
+            if ($startupLock) flock($startupLock, LOCK_EX);
+        }
+        if ($relock === 50) { // never settled: go on as if the lock could not be taken
+            if ($startupLock) fclose($startupLock);
+            $startupLock = false;
+        }
+    }
+    if (!$startupLock) {
         stream_log('HLS WARNING: startup lock failed for ' . basename($hlsDir));
     }
 
@@ -159,10 +184,8 @@ if ($mime && str_starts_with($mime, 'video/')) {
         uhdSlotRecordPid($uhdFp, $uhdHolder, (int)$pid);
 
         // Cleanup background : tient le flock tant que ffmpeg tourne, puis attend 2min d'inactivité
-        $slotPath = $slotFp ? stream_get_meta_data($slotFp)['uri'] : '';
         $activeFile = escapeshellarg($hlsDir . '/.active');
         $startupLockFile = escapeshellarg($hlsDir . '/.startup.lock');
-        // flock dans le shell hérite le lock — maintient le slot occupé pendant ffmpeg
         // Avant rm -rf, vérifier qu'un nouveau ffmpeg n'a pas pris le relais
         // (le stall watchdog peut relancer un transcode avec les mêmes params → même hlsDir)
         // Watchdog : tue ffmpeg après 5 min d'inactivité (client déconnecté), sinon attend mort naturelle
@@ -179,7 +202,9 @@ if ($mime && str_starts_with($mime, 'video/')) {
             . 'if [ -f ' . escapeshellarg($pidFile) . ' ] && [ "$(cat ' . escapeshellarg($pidFile) . ')" != "' . (int)$pid . '" ]; then exit 0; fi; '
             . 'rm -rf ' . escapeshellarg($hlsDir)
             . ') 8>' . $startupLockFile;
-        $cleanupCmd = buildHlsCleanupCmd($watchdog, $reclaim, $slotPath);
+        // No slot here: ffmpeg inherits the slot's lock and holds it while it lives. Holding it in the cleanup too
+        // would keep the slot taken for the whole wait before the cache is removed, after ffmpeg is gone.
+        $cleanupCmd = buildHlsCleanupCmd($watchdog, $reclaim, '');
         // Pas de relais shell pour le verrou UHD : ffmpeg hérite le descripteur au
         // lancement et tient le verrou jusqu'à sa mort. L'envelopper en plus dans le
         // cleanup n'ajoutait rien et faisait tomber tout le cleanup (relais du slot,

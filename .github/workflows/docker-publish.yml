@@ -37,6 +37,12 @@ jobs:
       - name: Smoke test
         run: SHAREBOX_IMAGE=sharebox:smoke bash tests/docker/smoke.sh
 
+      - name: Security checks (image)
+        run: SHAREBOX_IMAGE=sharebox:smoke bash tests/docker/security.sh
+
+      - name: Security checks (scripts, sudoers, nginx, installer)
+        run: bash tests/docker/security-scripts.sh
+
   publish:
     needs: smoke
     if: github.event_name != 'pull_request'

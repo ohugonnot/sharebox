@@ -19,12 +19,13 @@ class SharePasswordHttpTest extends TestCase
         mkdir(self::$work . '/share/Livres', 0755, true);
         file_put_contents(self::$work . '/share/Livres/note.txt', 'x');
 
-        $vars = var_export(['db' => self::$work . '/db.sqlite', 'download' => realpath(__DIR__ . '/../download.php')], true);
+        $vars = var_export(['db' => self::$work . '/db.sqlite', 'download' => realpath(__DIR__ . '/../download.php'), 'base' => self::$work . '/'], true);
         file_put_contents(self::$work . '/router.php', <<<PHP
         <?php
         \$c = $vars;
         ini_set('display_errors', '0');
         define('DB_PATH', \$c['db']);
+        define('BASE_PATH', \$c['base']);
         define('XACCEL_PREFIX', '');
         define('STREAM_LOG', false);
         define('AUTH_FAIL_SLEEP', 0);

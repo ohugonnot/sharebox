@@ -9,7 +9,7 @@ NVME="nvme0n1"
 QB_USER="ropixv2"
 QB_URL="http://localhost:8181"
 QB_LOGIN="ropixv2"
-QB_PASS="Lip8NebW8Z8HrbX"
+QB_PASS=""
 QB_COOKIE=""
 
 read_net() {

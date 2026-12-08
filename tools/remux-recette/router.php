@@ -8,11 +8,17 @@
  *      SBR_REMUX_ENABLED (1/0, old boolean), SBR_REMUX_MAX_KBPS.
  * Never listens anywhere but 127.0.0.1 (see serve-local.sh).
  */
+
+if (PHP_SAPI !== 'cli-server') {
+    http_response_code(404);
+    exit;
+}
+
 $root = getenv('SBR_ROOT') ?: dirname(__DIR__, 2);
 $work = getenv('SBR_WORK') ?: '/var/tmp/sbr/work';
 @mkdir($work, 0755, true);
 define('DB_PATH', $work . '/share.db');
-define('BASE_PATH', '/home/');
+define('BASE_PATH', '/'); // the media links live anywhere: only a symlinked link root is refused
 define('XACCEL_PREFIX', '');
 define('DL_BASE_URL', '/dl/');
 define('STREAM_MAX_CONCURRENT', 3);

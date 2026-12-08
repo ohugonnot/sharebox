@@ -18,8 +18,22 @@ fi
 USERNAME="$1"
 DELETE_DATA="$2"
 
+if ! [[ "$USERNAME" =~ ^[a-z0-9_][a-z0-9_-]{1,31}$ ]]; then
+    echo "Error: invalid user name."
+    exit 1
+fi
+
 if ! id "$USERNAME" &>/dev/null; then
     echo "Error: User '$USERNAME' does not exist."
+    exit 1
+fi
+
+# Called by www-data through sudo: only touch accounts seedbox-adduser made
+# (uid >= 1000, group seedbox, home under /home/storage/users), never root or system users.
+if [ "$(id -u "$USERNAME")" -lt 1000 ] \
+    || ! id -nG "$USERNAME" | tr ' ' '\n' | grep -qx seedbox \
+    || [ "$(getent passwd "$USERNAME" | cut -d: -f6)" != "/home/storage/users/${USERNAME}" ]; then
+    echo "Error: '$USERNAME' is not a seedbox user."
     exit 1
 fi
 

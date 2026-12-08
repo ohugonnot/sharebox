@@ -20,15 +20,27 @@ location ^~ /share {
         deny all;
     }
 
+    # Internal code and dotfiles are not web entry points. Keep these above the
+    # .php rule: the first matching regex location wins.
+    location ~ ^/share/(tools|cron|docker|handlers|views|scripts|tests|vendor|docs)/ {
+        deny all;
+    }
+
+    location ~ /\. {
+        deny all;
+    }
+
     # PHP processing
     location ~ \.php$ {
+        # PATH_INFO: php-fpm would run the script a '.php/x' URL ends in, past the denies above.
+        if (!-f $request_filename) { return 404; }
         include fastcgi_params;
         fastcgi_pass unix:/run/php/php-fpm.sock;
         fastcgi_param SCRIPT_FILENAME $request_filename;
     }
 
     index index.php;
-    try_files $uri $uri/ /share/index.php?$query_string;
+    try_files $uri $uri/ =404;
 }
 
 # --- Public download URLs (no authentication) ---

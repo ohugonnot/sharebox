@@ -51,14 +51,19 @@ export default [
         rules: { 'no-unused-vars': 'off' }
     },
     {
+        files: ['player.js'],
+        languageOptions: { globals: { module: 'readonly' } }
+    },
+    {
         files: ['reader-boot.js'],
         languageOptions: { globals: { AscReader: 'readonly' } }
     },
     {
         files: ['tests/unit/**/*.js'],
         languageOptions: {
+            ecmaVersion: 2022,
             sourceType: 'commonjs',
-            globals: { require: 'readonly', __dirname: 'readonly', module: 'writable' }
+            globals: { require: 'readonly', __dirname: 'readonly', module: 'writable', process: 'readonly', setImmediate: 'readonly' }
         }
     }
 ];

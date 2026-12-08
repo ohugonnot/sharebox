@@ -31,7 +31,10 @@ jobs:
           node-version: '22'
 
       - name: ESLint
-        run: npx --yes eslint@9 || true
+        run: npx --yes eslint@9.39.5
+
+      - name: Node unit tests
+        run: node --test tests/unit/*.test.js
 
       - name: Composer audit
         run: |
@@ -51,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg rar unrar
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2

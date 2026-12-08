@@ -47,13 +47,17 @@ The admin panel is not open on the demo: run the [Quick Start](#quick-start) to 
 
 ## Quick Start
 
+Docker is the recommended way to run ShareBox. Mount your media in `docker-compose.yml` (see [Installation](#installation)) **before the first start**; no demo content is created by default.
+
 ```bash
 git clone https://github.com/ohugonnot/sharebox.git && cd sharebox
 docker compose up -d
 docker compose logs sharebox | grep -i password
 ```
 
-Then open `http://<ip>:8080` and log in as `admin` with the password printed in the logs. If you do not set `SHAREBOX_ADMIN_PASS`, a random password is generated and shown once, at first start. Mount your media in `docker-compose.yml` (see [Installation](#installation)) **before the first start**; no demo content is created by default. The password is lost from the logs when the container is recreated: read it again with `docker compose exec sharebox cat /data/initial-admin-password`.
+Then open `http://<ip>:8080` and log in as `admin` with the password printed in the logs. If you do not set `SHAREBOX_ADMIN_PASS`, a random password is generated and shown once, at first start. The password is lost from the logs when the container is recreated: read it again with `docker compose exec sharebox cat /data/initial-admin-password`.
+
+Running without Docker (installer script, nginx or Apache) is an advanced setup: see [docs/INSTALL.md](docs/INSTALL.md#5-bare-metal--debianubuntu).
 
 ## Features
 

@@ -20,7 +20,8 @@ header('Cache-Control: no-store, no-cache, must-revalidate');
 header('Pragma: no-cache');
 
 // Detect seedbox mode (rtorrent/ruTorrent/SFTP scripts installed)
-$seedboxMode = is_executable('/usr/local/bin/seedbox-adduser');
+// SEEDBOX_MODE forces seedbox mode on without the helper installed in /usr/local/bin (used by the HTTP tests).
+$seedboxMode = (defined('SEEDBOX_MODE') && SEEDBOX_MODE) || is_executable('/usr/local/bin/seedbox-adduser');
 
 // ── API actions (JSON responses) ───────────────────────────────
 $action = $_GET['action'] ?? '';
@@ -37,6 +38,15 @@ if ($action !== '') {
     if (in_array($action, $adminOnlyActions, true) && !$isAdmin) {
         http_response_code(403);
         echo json_encode(['error' => 'Accès réservé aux administrateurs.']);
+        exit;
+    }
+
+    // Anything that changes state is POST-only: a GET is what a cross-site link or image sends.
+    $readOnlyGetActions = ['list_users', 'tmdb_status', 'tmdb_scan_log', 'ai_scan_status', 'ai_scan_log'];
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST' && !in_array($action, $readOnlyGetActions, true)) {
+        http_response_code(405);
+        header('Allow: POST');
+        echo json_encode(['error' => 'Méthode POST requise']);
         exit;
     }
 
@@ -60,8 +70,8 @@ if ($action !== '') {
 
                 foreach ($users as &$u) {
                     if ($seedboxMode) {
-                        $svc = escapeshellarg("qbittorrent@{$u['username']}");
-                        exec("sudo /usr/bin/systemctl is-active {$svc} 2>&1", $out, $code);
+                        $svc = escapeshellarg($u['username']);
+                        exec("sudo /usr/local/bin/sharebox-rtorrent is-active {$svc} 2>&1", $out, $code);
                         $u['rtorrent_status'] = trim(implode('', $out));
                         $u['has_system_user'] = posix_getpwnam($u['username']) !== false;
                         unset($out);
@@ -103,12 +113,12 @@ if ($action !== '') {
                 $role = in_array($input['role'] ?? '', ['admin', 'user']) ? $input['role'] : 'user';
                 $private = isset($input['private']) && $input['private'] ? 1 : 0;
 
-                if (strlen($username) < 2 || strlen($username) > 32) {
+                if (!preg_match('/^[a-z0-9_][a-z0-9_-]{1,31}$/', $username)) {
                     echo json_encode(['error' => 'Username : 2-32 caractères (a-z, 0-9, _, -)']);
                     break;
                 }
-                if (strlen($password) < 4) {
-                    echo json_encode(['error' => 'Mot de passe : 4 caractères minimum']);
+                if (strlen($password) < 8) {
+                    echo json_encode(['error' => 'Mot de passe : 8 caractères minimum']);
                     break;
                 }
 
@@ -160,25 +170,45 @@ if ($action !== '') {
                 $newRole = in_array($input['role'] ?? '', ['admin', 'user']) ? $input['role'] : $user['role'];
                 $newPrivate = array_key_exists('private', $input) ? ($input['private'] ? 1 : 0) : (int)$user['private'];
 
-                // Update role and private
-                $db->prepare("UPDATE users SET role = ?, private = ? WHERE id = ?")->execute([$newRole, $newPrivate, $userId]);
+                if ($newPassword !== '' && strlen($newPassword) < 8) {
+                    echo json_encode(['error' => 'Mot de passe : 8 caractères minimum']);
+                    break;
+                }
 
-                // Update password if provided
-                if ($newPassword !== '') {
-                    if (strlen($newPassword) < 4) {
-                        echo json_encode(['error' => 'Mot de passe : 4 caractères minimum']);
+                // Checks and the web login file come first: when one fails, nothing is written.
+                // The password goes through stdin, not a command line. Exit 70 = not in that file (not a seedbox login);
+                // 70 is above any signal number, which proc_close() reports for a killed child.
+                // A name outside the seedbox-adduser rule cannot be a seedbox login: the wrapper would refuse it.
+                if ($newPassword !== '' && $seedboxMode && preg_match('/^[a-z0-9_][a-z0-9_-]{1,31}$/', $user['username'])) {
+                    $setpass = proc_open(['sudo', '/usr/local/bin/sharebox-setpass', $user['username']],
+                        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $setpassPipes);
+                    $setpassCode = 1;
+                    if (is_resource($setpass)) {
+                        fwrite($setpassPipes[0], $newPassword);
+                        fclose($setpassPipes[0]);
+                        stream_get_contents($setpassPipes[1]);
+                        stream_get_contents($setpassPipes[2]);
+                        fclose($setpassPipes[1]);
+                        fclose($setpassPipes[2]);
+                        $setpassCode = proc_close($setpass);
+                    }
+                    if ($setpassCode !== 0 && $setpassCode !== 70) {
+                        echo json_encode(['error' => 'Mot de passe seedbox non mis à jour (code ' . $setpassCode . ')']);
                         break;
                     }
+                }
+
+                $db->prepare("UPDATE users SET role = ?, private = ? WHERE id = ?")->execute([$newRole, $newPrivate, $userId]);
+
+                if ($newPassword !== '') {
                     $db->prepare("UPDATE users SET password_hash = ? WHERE id = ?")
                        ->execute([password_hash($newPassword, PASSWORD_BCRYPT), $userId]);
-
-                    // Update htpasswd too (seedbox mode)
-                    if ($seedboxMode) {
-                        exec(sprintf(
-                            'sudo /usr/bin/htpasswd -b /etc/nginx/.htpasswd %s %s 2>&1',
-                            escapeshellarg($user['username']),
-                            escapeshellarg($newPassword)
-                        ));
+                    retire_initial_admin_password();
+                    if ($user['username'] === ($_SESSION['sharebox_user'] ?? '')) {
+                        // The new hash would close this very session at the next request.
+                        $ownRow = $db->prepare("SELECT * FROM users WHERE id = ?");
+                        $ownRow->execute([$userId]);
+                        auth_set_session($ownRow->fetch());
                     }
                 }
 
@@ -217,6 +247,7 @@ if ($action !== '') {
                 }
 
                 // Remove from ShareBox DB
+                $db->prepare("DELETE FROM links WHERE created_by = ?")->execute([$user['username']]);
                 $db->prepare("DELETE FROM users WHERE id = ?")->execute([$userId]);
 
                 log_activity('admin_delete_user', $_SESSION['sharebox_user'] ?? null, $_SERVER['REMOTE_ADDR'] ?? null, $user['username']);
@@ -229,12 +260,12 @@ if ($action !== '') {
                     echo json_encode(['error' => 'Username manquant']);
                     break;
                 }
-                $svcName = escapeshellarg("qbittorrent@{$username}");
-                exec("sudo /usr/bin/systemctl restart {$svcName} 2>&1", $out, $code);
+                $svcName = escapeshellarg($username);
+                exec("sudo /usr/local/bin/sharebox-rtorrent restart {$svcName} 2>&1", $out, $code);
                 sleep(2);
-                exec("sudo /usr/bin/systemctl is-active {$svcName} 2>&1", $statusOut);
+                exec("sudo /usr/local/bin/sharebox-rtorrent is-active {$svcName} 2>&1", $statusOut);
                 $status = trim(implode('', $statusOut));
-                echo json_encode(['ok' => $code === 0, 'status' => $status, 'message' => "qbittorrent@{$username}: {$status}"]);
+                echo json_encode(['ok' => $code === 0, 'status' => $status, 'message' => "rtorrent@{$username}: {$status}"]);
                 break;
 
             case 'stop_rtorrent':
@@ -243,9 +274,9 @@ if ($action !== '') {
                     echo json_encode(['error' => 'Username manquant']);
                     break;
                 }
-                $svcName = escapeshellarg("qbittorrent@{$username}");
-                exec("sudo /usr/bin/systemctl stop {$svcName} 2>&1", $out, $code);
-                echo json_encode(['ok' => true, 'status' => 'inactive', 'message' => "qbittorrent@{$username} arrêté"]);
+                $svcName = escapeshellarg($username);
+                exec("sudo /usr/local/bin/sharebox-rtorrent stop {$svcName} 2>&1", $out, $code);
+                echo json_encode(['ok' => true, 'status' => 'inactive', 'message' => "rtorrent@{$username} arrêté"]);
                 break;
 
             case 'tmdb_status':
@@ -1058,7 +1089,7 @@ if ($action !== '') {
     <div id="tab-utilisateurs" class="tab-panel active">
         <div class="card">
             <div class="card-header">
-                <div class="card-title">Utilisateurs<?= $seedboxMode ? ' <span style="font-weight:400;color:var(--text-dim);font-size:.75rem">(qBittorrent + SFTP)</span>' : '' ?></div>
+                <div class="card-title">Utilisateurs<?= $seedboxMode ? ' <span style="font-weight:400;color:var(--text-dim);font-size:.75rem">(rTorrent + SFTP)</span>' : '' ?></div>
                 <button class="btn btn-accent" onclick="openCreateModal()">+ Nouvel utilisateur</button>
             </div>
             <div id="user-table-wrap">
@@ -1262,7 +1293,7 @@ if ($action !== '') {
         </div>
         <div class="modal-field">
             <label>Mot de passe</label>
-            <input type="password" id="create-password" placeholder="4 caractères minimum">
+            <input type="password" id="create-password" placeholder="8 caractères minimum">
         </div>
         <div class="modal-field">
             <label>Rôle</label>
@@ -1329,7 +1360,7 @@ if ($action !== '') {
         <div class="modal-title">Supprimer l'utilisateur</div>
         <input type="hidden" id="delete-id">
         <p style="font-size:.88rem;color:var(--text);margin-bottom:1rem">
-            Supprimer <strong id="delete-username-label"></strong> ?
+            Supprimer <strong id="delete-username-label"></strong> ? Ses liens de partage seront supprimés aussi.
         </p>
         <label style="display:flex;align-items:center;gap:.5rem;font-size:.82rem;color:var(--red);cursor:pointer">
             <input type="checkbox" id="delete-data-check">
@@ -1401,7 +1432,7 @@ async function loadUsers() {
 
     let html = '<table class="user-table"><thead><tr>';
     html += '<th>Utilisateur</th><th class="col-role">Rôle</th>';
-    if (sbMode) html += '<th class="col-torrent">qBittorrent</th>';
+    if (sbMode) html += '<th class="col-torrent">rTorrent</th>';
     html += '<th class="col-disk">Disque</th><th class="col-date">Créé le</th><th>Actions</th>';
     html += '</tr></thead><tbody>';
 
@@ -1412,10 +1443,9 @@ async function loadUsers() {
         const privBadge = u.private ? '<span class="badge" style="background:rgba(240,160,48,.12);color:var(--accent);border:1px solid rgba(240,160,48,.2);font-size:.65rem">privé</span>' : '';
 
         const date = u.created_at ? new Date(u.created_at + 'Z').toLocaleDateString('fr-FR') : '-';
-        const uJson = JSON.stringify(u).replace(/'/g, "\\'").replace(/"/g, '&quot;');
 
         html += '<tr>';
-        html += '<td class="username-cell">' + u.username + '</td>';
+        html += '<td class="username-cell">' + esc(u.username) + '</td>';
         html += '<td class="col-role">' + roleBadge + (u.private ? ' ' + privBadge : '') + '</td>';
 
         if (sbMode) {
@@ -1437,23 +1467,38 @@ async function loadUsers() {
 
         html += '<td class="col-date" style="font-size:.8rem;color:var(--text-dim)">' + date + '</td>';
         html += '<td><div class="actions">';
-        html += '<button class="btn btn-ghost" onclick=\'openEditModal(' + uJson + ')\'>Modifier</button>';
+        html += '<button class="btn btn-ghost" data-user-action="edit" data-user-id="' + u.id + '">Modifier</button>';
 
         if (sbMode && u.has_system_user) {
             if (u.rtorrent_status === 'active') {
-                html += '<button class="btn btn-ghost" onclick="stopRtorrent(\'' + u.username + '\')">Stop</button>';
+                html += '<button class="btn btn-ghost" data-rtorrent="stop" data-username="' + esc(u.username) + '">Stop</button>';
             } else {
-                html += '<button class="btn btn-green" onclick="restartRtorrent(\'' + u.username + '\')">Start</button>';
+                html += '<button class="btn btn-green" data-rtorrent="start" data-username="' + esc(u.username) + '">Start</button>';
             }
         }
 
-        html += '<button class="btn btn-danger" onclick=\'openDeleteModal(' + uJson + ')\'>Suppr.</button>';
+        html += '<button class="btn btn-danger" data-user-action="delete" data-user-id="' + u.id + '">Suppr.</button>';
         html += '</div></td>';
         html += '</tr>';
     }
 
     html += '</tbody></table>';
     wrap.innerHTML = html;
+    // User data never goes into an inline handler: buttons carry an id or a name attribute.
+    wrap.onclick = e => {
+        const userBtn = e.target.closest('button[data-user-action]');
+        if (userBtn) {
+            const user = res.users.find(u => String(u.id) === userBtn.dataset.userId);
+            if (!user) return;
+            if (userBtn.dataset.userAction === 'edit') openEditModal(user);
+            else openDeleteModal(user);
+            return;
+        }
+        const btn = e.target.closest('button[data-rtorrent]');
+        if (!btn) return;
+        if (btn.dataset.rtorrent === 'stop') stopRtorrent(btn.dataset.username);
+        else restartRtorrent(btn.dataset.username);
+    };
 }
 
 // ── Create ──
@@ -1531,9 +1576,9 @@ async function deleteUser() {
     loadUsers();
 }
 
-// ── qBittorrent control ──
+// ── rTorrent control ──
 async function restartRtorrent(username) {
-    toast('Redémarrage de qbittorrent@' + username + '...');
+    toast('Redémarrage de rtorrent@' + username + '...');
     const res = await api('restart_rtorrent', { username });
     if (res.error) { toast(res.error, false); return; }
     toast(res.message, res.status === 'active');
@@ -2166,8 +2211,8 @@ initAccordion('evenements-systeme', false);
             const locBadge = t.location === 'nvme'
                 ? '<span class="badge-admin" style="font-size:.7rem">NVMe</span>'
                 : '<span class="badge-user"  style="font-size:.7rem">RAID</span>';
-            return `<tr style="cursor:pointer" onclick="openSeedModal('${t.hash}','${t.name.replace(/'/g,"\\'")}')">
-                <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${t.name}">${t.name}</td>
+            return `<tr style="cursor:pointer" data-hash="${esc(t.hash)}">
+                <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(t.name)}">${esc(t.name)}</td>
                 <td style="text-align:center">${locBadge}</td>
                 <td style="text-align:right">${fmtBytes(t.total_up)}</td>
                 <td style="text-align:right">${t.avg_rate_kbps} KB/s</td>
@@ -2191,6 +2236,12 @@ initAccordion('evenements-systeme', false);
     }
 
     window.seedGoPage = function(p) { seedPage = p; renderSeedTable(); };
+
+    document.getElementById('seed-tbody').addEventListener('click', e => {
+        const row = e.target.closest('tr[data-hash]');
+        const torrent = row && seedData.find(t => t.hash === row.dataset.hash);
+        if (torrent) openSeedModal(torrent.hash, torrent.name);
+    });
 
     function loadSeedList() {
         document.getElementById('seed-loading').style.display = '';

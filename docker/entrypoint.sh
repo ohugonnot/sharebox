@@ -3,6 +3,8 @@ set -e
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 MEDIA_DIR="${SHAREBOX_MEDIA_DIR:-/media/}"
+# Private mode appends the user name to BASE_PATH, so it must end with one slash
+MEDIA_DIR="$(printf '%s' "$MEDIA_DIR" | sed 's:/*$::')/"
 ADMIN_USER="${SHAREBOX_ADMIN_USER:-admin}"
 ADMIN_PASS="${SHAREBOX_ADMIN_PASS:-}"
 MAX_CONCURRENT="${SHAREBOX_STREAM_MAX_CONCURRENT:-4}"
@@ -86,7 +88,7 @@ if [ -n "$ADMIN_PASS" ]; then
 fi
 export SHAREBOX_ADMIN_USER="$ADMIN_USER"
 export SHAREBOX_ADMIN_PASS="$ADMIN_PASS"
-# error_log=/dev/null: auth.php also logs the password, which would repeat the banner.
+# error_log=/dev/null: auth.php logs a pointer to its own password file; the banner below is enough.
 GENERATED_PASS=$(php -d display_errors=stderr -d error_log=/dev/null -r '
     require "/app/db.php";
     require "/app/auth.php";
@@ -106,6 +108,24 @@ if [ -n "$GENERATED_PASS" ]; then
     echo "=============================================================="
 fi
 chown www-data:www-data /data/share.db 2>/dev/null || true
+
+# ── Retire the saved first-start password once it opens no account any more ──
+# Exit 3 = verified against every user, none matches (any other failure keeps the file).
+if [ -f /data/initial-admin-password ]; then
+    saved_pass_rc=0
+    php -r '
+        require "/app/db.php";
+        $saved = rtrim((string) file_get_contents("/data/initial-admin-password"), "\r\n");
+        foreach (get_db()->query("SELECT password_hash FROM users")->fetchAll(PDO::FETCH_COLUMN) as $hash) {
+            if (password_verify($saved, $hash)) exit(0);
+        }
+        exit(3);
+    ' 2>/dev/null || saved_pass_rc=$?
+    if [ "$saved_pass_rc" = 3 ]; then
+        rm -f /data/initial-admin-password
+        echo "ShareBox: removed /data/initial-admin-password (the admin password was changed)."
+    fi
+fi
 
 # Si le dossier média a un GID différent, ajouter www-data à ce groupe
 # Permet de lire les fichiers montés depuis le host (ex: /home/user/media:ro)
@@ -171,6 +191,8 @@ PHPINI
 {
     echo "* * * * * php /app/cron/record_netspeed.php"
     echo "0 * * * * php /app/cron/backup_db.php"
+    # Stale HLS temp dirs (same rule as cron/sharebox.cron on bare metal)
+    echo "*/15 * * * * find /data/hls_cache -mindepth 1 -maxdepth 1 -name \"hls_*\" -type d -mmin +120 -exec rm -rf {} + 2>/dev/null"
     # Worker affiches TMDB : découvre les nouveaux dossiers et matche via TMDB.
     # Absent par défaut de l'image jusqu'ici → un install Docker n'avait jamais de
     # cron poster (seul le ?posters au browse alimentait la grille).
@@ -185,6 +207,28 @@ php /app/cron/backup_db.php 2>/dev/null || true
 # -shm owned by root; php-fpm runs as www-data and must write them (WAL needs -shm
 # writable even for reads). Re-own before starting services.
 chown www-data:www-data /data/share.db /data/share.db-wal /data/share.db-shm /data/share.db.bak 2>/dev/null || true
+
+# ── Trusted reverse proxies (optional) ───────────────────────────────────────
+# Behind a proxy every visitor shows the proxy's address, so one client's failed
+# logins lock everybody out. X-Forwarded-For is believed only from these peers.
+REALIP_CONF=/etc/nginx/sharebox-realip.conf
+: > "$REALIP_CONF"
+set -f
+for proxy in $(printf '%s' "${SHAREBOX_TRUSTED_PROXIES:-}" | tr ',' ' '); do
+    case "$proxy" in
+        *[!0-9a-fA-F:./]*) echo "ShareBox: invalid SHAREBOX_TRUSTED_PROXIES entry '$proxy', ignored"; continue ;;
+        *[.:]*) echo "set_real_ip_from $proxy;" >> "$REALIP_CONF" ;;
+        *) echo "ShareBox: invalid SHAREBOX_TRUSTED_PROXIES entry '$proxy', ignored" ;;
+    esac
+done
+set +f
+if [ -s "$REALIP_CONF" ]; then
+    printf '%s\n' 'real_ip_header X-Forwarded-For;' 'real_ip_recursive on;' >> "$REALIP_CONF"
+    if ! nginx -t >/dev/null 2>&1; then
+        echo "ShareBox: SHAREBOX_TRUSTED_PROXIES rejected by nginx, ignored"
+        : > "$REALIP_CONF"
+    fi
+fi
 
 # ── Start services ───────────────────────────────────────────────────────────
 php-fpm -D

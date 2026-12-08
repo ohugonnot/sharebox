@@ -15,6 +15,12 @@ require_auth();
 
 header('Content-Type: application/json');
 
+if (!is_admin()) {
+    http_response_code(403);
+    echo json_encode(['error' => 'Accès réservé aux administrateurs.']);
+    exit;
+}
+
 $STATS_DB = __DIR__ . '/../data/torrent-stats.db';
 
 if (!file_exists($STATS_DB)) {

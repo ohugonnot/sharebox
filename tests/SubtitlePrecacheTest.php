@@ -333,6 +333,19 @@ exit 1", function () {
         });
     }
 
+    public function testATrackThatTimesOutStopsTheTrackByTrackRetry(): void
+    {
+        $this->withFakeFfmpeg('echo x >> ' . escapeshellarg($this->work . '/calls') . '
+n=0; for a in "$@"; do [ "$a" = "-map" ] && n=$((n+1)); done
+if [ "$n" -gt 1 ]; then exit 1; fi
+exit 124', function () {
+            $this->db();
+            $r = subtitle_precache_run('/x.mkv', 5, [0, 1, 2], $this->work . '/t.db', $this->work . '/lock', '/dev/null');
+            $this->assertSame(4, $r);
+            $this->assertCount(2, file($this->work . '/calls'), 'the group, then the first track only: the other two would time out as well');
+        });
+    }
+
     public function testAFailedPassLeavesAMarkerAndASuccessRemovesIt(): void
     {
         $f = $this->fixture();
