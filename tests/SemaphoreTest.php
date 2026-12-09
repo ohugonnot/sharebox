@@ -4,24 +4,34 @@ use PHPUnit\Framework\TestCase;
 
 class SemaphoreTest extends TestCase
 {
-    protected function setUp(): void
+    protected function tearDown(): void
     {
-        // Les lockfiles de prod appartiennent à www-data — vérifier qu'on peut les ouvrir en écriture
-        for ($i = 1; $i <= (defined('STREAM_MAX_CONCURRENT') ? STREAM_MAX_CONCURRENT : 3); $i++) {
-            $path = "/tmp/sharebox_stream_slot_{$i}.lock";
-            $fp = @fopen($path, 'w');
-            if ($fp === false) {
-                $this->markTestSkipped("Cannot open $path for writing (owned by www-data?)");
-            }
-            fclose($fp);
+        // Verrous du dossier de la suite seulement (STREAM_SLOT_DIR, tests/bootstrap.php), jamais ceux de la prod
+        foreach (glob(dirname(streamSlotPath(1)) . '/sharebox_stream_slot_*.lock') ?: [] as $f) {
+            if (is_dir($f)) @rmdir($f); else @unlink($f);
         }
     }
 
-    protected function tearDown(): void
+    public function testSlotsLiveOutsideTheProductionTmp(): void
     {
-        // Cleanup lock files
-        foreach (glob('/tmp/sharebox_stream_slot_*.lock') as $f) {
-            @unlink($f);
+        $this->assertNotSame('/tmp', dirname(streamSlotPath(1)));
+    }
+
+    public function testAnUnopenableSlotIsSkippedNotFatal(): void
+    {
+        // Slot 1 cannot be opened (here a directory; in production a file of another user in a sticky /tmp)
+        $this->assertTrue(mkdir(streamSlotPath(1)));
+        $log = ini_set('error_log', $tmpLog = tempnam(sys_get_temp_dir(), 'sb_slotlog_'));
+        try {
+            [$fp, $waited] = acquireStreamSlot();
+            $this->assertIsResource($fp);
+            $this->assertFalse($waited);
+            $this->assertSame(realpath(streamSlotPath(2)), realpath(stream_get_meta_data($fp)['uri']));
+            releaseStreamSlot($fp);
+            $this->assertStringContainsString('stream slot lock unusable', (string)file_get_contents($tmpLog));
+        } finally {
+            ini_set('error_log', (string)$log);
+            @unlink($tmpLog);
         }
     }
 

@@ -64,32 +64,36 @@ var PlayerSeek = (function() {
     function waitOffset(t, currentTime) { return t - (typeof currentTime === 'number' && isFinite(currentTime) ? currentTime : 0); }
     // A seek that fires on a paused player is dropped (the viewer paused), except when the player paused itself to wait for a keyframe.
     function shouldDropCommit(paused, remuxWait) { return !!paused && !remuxWait; }
-    // Can the remux carry this file? H.264 8-bit 4:2:0 (browsers refuse Hi10P/4:2:2/4:4:4), a known video delay,
-    // source bitrate under the ceiling, no burnt-in subtitle, no video filter. Anything else transcodes.
-    function remuxEligible(d, o) {
+    // Why the remux cannot carry this file ('' = it can): shown to the viewer who asks for it.
+    function remuxRefusal(d, o) {
         o = o || {};
-        if (!d || typeof d.videoCodec !== 'string' || d.videoCodec.toLowerCase() !== 'h264') return false;
-        if (['yuv420p', 'yuvj420p'].indexOf(d.pixFmt || '') === -1) return false;
-        if (/10|4:2:2|4:4:4|422|444/.test(d.profile || '')) return false;
-        if (o.hls) return false; // Safari iOS plays HLS: a fragmented MP4 without Range is cut there
-        if (typeof d.videoDelay !== 'number') return false;
-        if (['smpte2084', 'arib-std-b67', 'smpte428'].indexOf(d.colorTransfer || '') !== -1) return false;
+        if (!d || typeof d.videoCodec !== 'string' || d.videoCodec.toLowerCase() !== 'h264') return 'vidéo non H.264';
+        if (['yuv420p', 'yuvj420p'].indexOf(d.pixFmt || '') === -1) return 'format d\u2019image non compatible';
+        if (/10|4:2:2|4:4:4|422|444/.test(d.profile || '')) return 'vidéo 10 bits ou 4:2:2/4:4:4';
+        if (o.hls) return 'lecture HLS (iPhone, iPad)'; // Safari iOS plays HLS: a fragmented MP4 without Range is cut there
+        if (typeof d.videoDelay !== 'number') return 'décalage vidéo inconnu';
+        if (['smpte2084', 'arib-std-b67', 'smpte428'].indexOf(d.colorTransfer || '') !== -1) return 'vidéo HDR';
         // Stream copy re-bases the video track on its own first dts: a video that starts later than the sound
         // (dts of its first frame = start - delay) would come out late by the difference. Measured: 125 ms.
         var a = (d.audio || [])[o.audioIdx || 0];
-        if (a && (typeof a.start !== 'number' || typeof d.videoStart !== 'number' || (d.videoStart - d.videoDelay) - a.start > 0.04)) return false;
-        if (o.maxKbps > 0 && (typeof d.bitrate !== 'number' || d.bitrate <= 0 || d.bitrate > o.maxKbps)) return false;
-        if (o.burnSub >= 0) return false;
-        if (o.filter && o.filter !== 'none') return false;
-        return true;
+        if (a && (typeof a.start !== 'number' || typeof d.videoStart !== 'number')) return 'calage image/son inconnu';
+        if (a && (d.videoStart - d.videoDelay) - a.start > 0.04) return 'image en retard sur le son';
+        if (o.maxKbps > 0 && (typeof d.bitrate !== 'number' || d.bitrate <= 0)) return 'débit inconnu';
+        if (o.maxKbps > 0 && d.bitrate > o.maxKbps) return 'débit trop élevé (' + (d.bitrate / 1000).toFixed(1).replace('.', ',') + ' Mb/s, plafond ' + (o.maxKbps / 1000).toFixed(1).replace('.', ',') + ' Mb/s)';
+        if (o.burnSub >= 0) return 'sous-titres incrustés';
+        if (o.filter && o.filter !== 'none') return 'filtre vidéo actif';
+        return '';
     }
+    // Can the remux carry this file? H.264 8-bit 4:2:0 (browsers refuse Hi10P/4:2:2/4:4:4), a known video delay,
+    // source bitrate under the ceiling, no burnt-in subtitle, no video filter. Anything else transcodes.
+    function remuxEligible(d, o) { return remuxRefusal(d, o) === ''; }
     // Three network stalls within 60 s: the remux sends the source bitrate, the viewer's line cannot follow.
     function remuxShouldFallback(stallTimes, now) {
         var recent = (stallTimes || []).filter(function(t) { return now - t <= 60000; });
         return recent.length >= 3;
     }
     return { createCoalescer: createCoalescer, clampTarget: clampTarget, relativeTarget: relativeTarget,
-             resolveRemux: resolveRemux, pickKeyframe: pickKeyframe, waitOffset: waitOffset, shouldDropCommit: shouldDropCommit, remuxEligible: remuxEligible, remuxShouldFallback: remuxShouldFallback };
+             resolveRemux: resolveRemux, pickKeyframe: pickKeyframe, waitOffset: waitOffset, shouldDropCommit: shouldDropCommit, remuxEligible: remuxEligible, remuxRefusal: remuxRefusal, remuxShouldFallback: remuxShouldFallback };
 })();
 if (typeof module === 'object' && module.exports) module.exports = PlayerSeek;
 // ?remux=1|0 in the URL writes the opt-in flag (to switch it on a phone without a console).
@@ -492,7 +496,11 @@ function plog(tag, msg, data) {
         if (S.burnSub >= 0) { S.burnSub = -1; Subs.cues = []; if (Subs._div) Subs._div.textContent = ''; }
         if (S.filter !== 'none') { S.filter = 'none'; var fSel = trackBar.querySelector('select[data-track="filter"]'); if (fSel) fSel.value = 'none'; }
         if (!(probeData && remuxPossible(probeData))) {
-            hint.textContent = 'Remux impossible pour cette piste'; hint.className = 'player-hint';
+            var why = probeData ? PlayerSeek.remuxRefusal(probeData, {maxKbps: REMUX_MAX_KBPS, burnSub: S.burnSub, filter: S.filter, audioIdx: S.audioIdx, hls: useHLS}) : '';
+            var msg = 'Remux impossible' + (why ? ' : ' + why : ' pour cette piste');
+            hint.textContent = msg; hint.className = 'player-hint';
+            clearTimeout(S.remuxHintTimer);
+            S.remuxHintTimer = setTimeout(function() { if (hint.textContent === msg) hint.textContent = ''; }, 5000);
             syncQualitySelect(); return;
         }
         S.step = S.confirmed = 'remux';

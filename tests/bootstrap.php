@@ -24,6 +24,15 @@ define('BANDWIDTH_QUOTA_TB',    100);
 define('UHD_LOCK_PATH',         sys_get_temp_dir() . '/sharebox_test_uhd.lock');
 define('UHD_TAKEOVER_WAIT',     0.2);   // 3 s en prod : la suite n'a pas à les payer
 define('PROBE_SLOT_DIR',        sys_get_temp_dir());  // jamais data/ : la suite tourne en root
+// Verrous de flux de la suite dans un dossier à elle : jamais les /tmp/sharebox_stream_slot_*.lock de la prod
+// (créés par un autre utilisateur, ils deviennent inutilisables pour www-data avec fs.protected_regular).
+$testSlotDir = sys_get_temp_dir() . '/sharebox_test_slots_' . getmypid();
+@mkdir($testSlotDir, 0700);
+define('STREAM_SLOT_DIR',       $testSlotDir);
+register_shutdown_function(function () use ($testSlotDir): void {
+    foreach (glob($testSlotDir . '/*') ?: [] as $f) @unlink($f);
+    @rmdir($testSlotDir);
+});
 
 // Nettoyage à la fin du process PHPUnit
 register_shutdown_function(function () use ($testDb): void {
