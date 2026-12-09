@@ -37,23 +37,24 @@ csrf="$(curl -s --max-time 10 -b "$JAR" -c "$JAR" "$BASE/share/admin.php" | sed 
 
 json() { python3 -I -c 'import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print(json.dumps(v) if isinstance(v,(list,bool)) else v)' "$1" "$2"; }
 
-# Same steps as launchTmdbScan(): read the current end of the log, start the scan, poll from there.
+# Same steps as launchTmdbScan(): read the current end of the log, start the scan, poll at once with its pid, stop at the first done.
 pre="$(curl -s --max-time 10 -b "$JAR" "$BASE/share/admin.php?action=tmdb_scan_log&offset=999999999")"
 offset="$(json "$pre" next_offset)"
 [ "$offset" -ge 6000000 ] || fail "start offset is $offset, expected the 6 MB log size"
 started="$(curl -s --max-time 10 -b "$JAR" -H 'Content-Type: application/json' \
     -d "{\"csrf_token\":\"$csrf\"}" "$BASE/share/admin.php?action=tmdb_scan" || true)"
 [ "$(json "$started" ok)" = true ] || fail "tmdb_scan did not start: $started"
+pid="$(json "$started" pid)"
 
 shown=""
 done_flag=false
 for _ in $(seq 1 30); do
-    sleep 1
-    page="$(curl -s --max-time 10 -b "$JAR" "$BASE/share/admin.php?action=tmdb_scan_log&offset=$offset")"
+    page="$(curl -s --max-time 10 -b "$JAR" "$BASE/share/admin.php?action=tmdb_scan_log&offset=$offset&pid=$pid")"
     shown="$shown$(python3 -I -c 'import json,sys; print("\n".join(json.loads(sys.argv[1])["lines"]))' "$page")"
     offset="$(json "$page" next_offset)"
     done_flag="$(json "$page" "done")"
-    if [ "$done_flag" = true ] && [ -n "$shown" ]; then break; fi
+    [ "$done_flag" = true ] && break
+    sleep 1
 done
 echo "$shown" | grep -q 'TMDB_API_KEY not configured' \
     || fail "the live log never showed the worker's output (done=$done_flag, shown: '${shown:0:200}')"
