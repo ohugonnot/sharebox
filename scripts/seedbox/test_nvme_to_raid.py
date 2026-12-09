@@ -22,13 +22,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 def _load_nvme_to_raid():
     """
     Charge nvme-to-raid comme module Python.
-    rtorrent_scgi est mocké pour éviter la connexion socket.
     load_conf n'est jamais appelé (main() non exécutée).
     """
     import importlib.machinery, types
-
-    # Injecter un faux rtorrent_scgi avant le chargement du module
-    sys.modules['rtorrent_scgi'] = MagicMock()
 
     src = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'nvme-to-raid')
     loader = importlib.machinery.SourceFileLoader('nvme_to_raid', src)
@@ -88,10 +84,20 @@ class TestMigrate(unittest.TestCase):
             captured.append((method,) + args)
             return '<methodResponse/>'
 
-        _mod.scgi_simple = fake_scgi
+        import subprocess as sp
+        real_run = sp.run
 
-        with patch('time.sleep'):
-            result = _mod.migrate(torrent)
+        def run_without_sudo(cmd, *args, **kwargs):
+            # The folder_posters update runs `sudo -u www-data php`: never prompt for a password in a test.
+            if cmd[0] == 'sudo':
+                return sp.CompletedProcess(cmd, 0, stdout='', stderr='')
+            return real_run(cmd, *args, **kwargs)
+
+        # rt_pause and friends import rtorrent_scgi at call time; patch it only for this call
+        # so test_rtorrent_scgi.py still gets the real module in the same pytest run.
+        with patch('time.sleep'), patch('subprocess.run', side_effect=run_without_sudo), \
+                patch.dict(sys.modules, {'rtorrent_scgi': MagicMock(scgi_simple=fake_scgi)}):
+            result = _mod.migrate(torrent, 'rt')
 
         return result, captured
 
@@ -233,10 +239,11 @@ class TestMigrate(unittest.TestCase):
         import subprocess as sp
         failing = sp.CompletedProcess([], returncode=23, stdout='', stderr='rsync error simulé')
 
-        with patch('subprocess.run', return_value=failing), patch('time.sleep'):
-            captured = []
-            _mod.scgi_simple = lambda method, *args: captured.append((method,) + args) or '<methodResponse/>'
-            result = _mod.migrate(torrent)
+        captured = []
+        fake_scgi = MagicMock(scgi_simple=lambda method, *args: captured.append((method,) + args) or '<methodResponse/>')
+        with patch('subprocess.run', return_value=failing), patch('time.sleep'), \
+                patch.dict(sys.modules, {'rtorrent_scgi': fake_scgi}):
+            result = _mod.migrate(torrent, 'rt')
 
         self.assertFalse(result)
         methods = [s[0] for s in captured]

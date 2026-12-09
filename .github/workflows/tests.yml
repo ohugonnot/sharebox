@@ -100,3 +100,13 @@ jobs:
 
       - name: PHPStan static analysis
         run: vendor/bin/phpstan analyse --no-progress
+
+  seedbox-scripts:
+    runs-on: ubuntu-latest
+    name: Seedbox scripts (Python)
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run seedbox script tests
+        run: python3 -m unittest discover -s scripts/seedbox -p 'test_*.py'
