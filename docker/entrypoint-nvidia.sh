@@ -10,14 +10,12 @@ ADMIN_PASS="${SHAREBOX_ADMIN_PASS:-}"
 MAX_CONCURRENT="${SHAREBOX_STREAM_MAX_CONCURRENT:-4}"
 REMUX_ENABLED="${SHAREBOX_STREAM_REMUX_ENABLED:-false}"
 REMUX_MODE="${SHAREBOX_STREAM_REMUX_MODE:-}"
-QUOTA_TB="${SHAREBOX_BANDWIDTH_QUOTA_TB:-100}"
 
 # ── Validate numeric/boolean env ─────────────────────────────────────────────
-# These three are interpolated RAW (unquoted) into define() below, so a value
+# These two are interpolated RAW (unquoted) into define() below, so a value
 # like "1);system($_GET[x]);//" would become executable PHP. Enforce strict
 # types and fall back to safe defaults otherwise.
 case "$MAX_CONCURRENT" in ''|*[!0-9]*) echo "ShareBox: invalid SHAREBOX_STREAM_MAX_CONCURRENT='$MAX_CONCURRENT', using 4"; MAX_CONCURRENT=4 ;; esac
-case "$QUOTA_TB" in ''|*[!0-9]*) echo "ShareBox: invalid SHAREBOX_BANDWIDTH_QUOTA_TB='$QUOTA_TB', using 100"; QUOTA_TB=100 ;; esac
 case "$REMUX_ENABLED" in true|false) ;; *) echo "ShareBox: invalid SHAREBOX_STREAM_REMUX_ENABLED='$REMUX_ENABLED', using false"; REMUX_ENABLED=false ;; esac
 case "$REMUX_MODE" in ''|off|optin|on) ;; *) echo "ShareBox: invalid SHAREBOX_STREAM_REMUX_MODE='$REMUX_MODE', ignoring"; REMUX_MODE= ;; esac
 
@@ -37,7 +35,6 @@ ${REMUX_MODE:+define('STREAM_REMUX_MODE', '${REMUX_MODE}');}
 define('STREAM_LOG', '/data/stream.log');
 define('PROBE_SLOT_DIR', '/data');
 define('UHD_LOCK_PATH', '/data/stream_uhd.lock');
-define('BANDWIDTH_QUOTA_TB', ${QUOTA_TB});
 define('FFMPEG_HW_ACCEL', 'auto');
 PHPEOF
 
@@ -150,8 +147,15 @@ fi
 # Permet de lire les fichiers montés depuis le host (ex: /home/user/media:ro)
 MEDIA_GID=$(stat -c '%g' "$MEDIA_DIR" 2>/dev/null || echo "")
 if [ -n "$MEDIA_GID" ] && [ "$MEDIA_GID" != "0" ] && [ "$MEDIA_GID" != "33" ]; then
-    groupadd -g "$MEDIA_GID" mediagroup 2>/dev/null || true
-    usermod -aG mediagroup www-data 2>/dev/null || true
+    # The gid may already exist in the image (100 users, 1000 ubuntu): join that group.
+    MEDIA_GROUP=$(getent group "$MEDIA_GID" | cut -d: -f1)
+    if [ -z "$MEDIA_GROUP" ]; then
+        MEDIA_GROUP=mediagroup
+        groupadd -g "$MEDIA_GID" "$MEDIA_GROUP" \
+            || echo "ShareBox: cannot create a group with id $MEDIA_GID, $MEDIA_DIR may be unreadable"
+    fi
+    usermod -aG "$MEDIA_GROUP" www-data \
+        || echo "ShareBox: cannot add www-data to group $MEDIA_GROUP, $MEDIA_DIR may be unreadable"
 fi
 
 # ── Demo data (optional) ────────────────────────────────────────────────────

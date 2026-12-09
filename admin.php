@@ -310,8 +310,20 @@ if ($action !== '') {
             case 'tmdb_scan_log':
                 $logFile = dirname(DB_PATH) . '/tmdb-worker.log';
                 $offset = (int)($_GET['offset'] ?? 0);
-                if (!file_exists($logFile)) { echo json_encode(['lines' => [], 'next_offset' => 0, 'done' => true]); break; }
+                // Checked before the read: a worker alive here means another poll follows, a dead one has written everything.
+                // The worker takes the lock late (or never, without a TMDB key), so the pid from tmdb_scan counts too.
+                $lockFile = dirname(DB_PATH) . '/sharebox_tmdb_cron.lock';
+                $running = false;
+                if (file_exists($lockFile)) {
+                    $pid = (int)@file_get_contents($lockFile);
+                    $running = $pid > 0 && is_dir("/proc/$pid");
+                }
+                $startedPid = (int)($_GET['pid'] ?? 0);
+                if ($startedPid > 1 && str_contains((string)@file_get_contents("/proc/$startedPid/cmdline"), 'tmdb-worker')) $running = true;
+                if (!file_exists($logFile)) { echo json_encode(['lines' => [], 'next_offset' => 0, 'done' => !$running]); break; }
                 $size = filesize($logFile);
+                // Offset past the end (start probe, or log rotated since): restart at 0.
+                if ($offset > $size) $offset = 0;
                 $lines = [];
                 if ($offset < $size) {
                     $fh = fopen($logFile, 'r');
@@ -320,12 +332,6 @@ if ($action !== '') {
                     fclose($fh);
                     $lines = array_filter(explode("\n", $chunk), fn($l) => trim($l) !== '');
                     $offset = $size;
-                }
-                $lockFile = dirname(DB_PATH) . '/sharebox_tmdb_cron.lock';
-                $running = false;
-                if (file_exists($lockFile)) {
-                    $pid = (int)@file_get_contents($lockFile);
-                    $running = $pid > 0 && is_dir("/proc/$pid");
                 }
                 echo json_encode(['lines' => array_values($lines), 'next_offset' => $offset, 'done' => !$running]);
                 break;
@@ -343,7 +349,8 @@ if ($action !== '') {
                 $script = realpath(__DIR__ . '/tools/tmdb-worker.php');
                 $logFile = dirname(DB_PATH) . '/tmdb-worker.log';
                 $cmd = sprintf(
-                    'nohup /usr/bin/php %s --cron >> %s 2>&1 </dev/null & echo $!',
+                    'nohup %s %s --cron >> %s 2>&1 </dev/null & echo $!',
+                    escapeshellarg(find_php_cli()),
                     escapeshellarg($script),
                     escapeshellarg($logFile)
                 );
@@ -1734,7 +1741,7 @@ async function launchTmdbScan() {
     const log = document.getElementById('tmdb-scan-log');
     panel.style.display = '';
     log.textContent = '── Scan TMDB démarré ──\n';
-    pollTmdbLog(startOffset);
+    pollTmdbLog(startOffset, res.pid || 0);
 }
 
 function appendTmdbLog(text) {
@@ -1744,9 +1751,9 @@ function appendTmdbLog(text) {
     log.scrollTop = log.scrollHeight;
 }
 
-async function pollTmdbLog(offset) {
+async function pollTmdbLog(offset, pid) {
     try {
-        const res = await fetch('/share/admin.php?action=tmdb_scan_log&offset=' + offset);
+        const res = await fetch('/share/admin.php?action=tmdb_scan_log&offset=' + offset + '&pid=' + pid);
         const data = await res.json();
         if (data.lines && data.lines.length) {
             appendTmdbLog(data.lines.join('\n') + '\n');
@@ -1756,9 +1763,9 @@ async function pollTmdbLog(offset) {
             loadTmdbStatus();
             return;
         }
-        tmdbLogTimer = setTimeout(function() { pollTmdbLog(data.next_offset); }, 2000);
+        tmdbLogTimer = setTimeout(function() { pollTmdbLog(data.next_offset, pid); }, 2000);
     } catch(e) {
-        tmdbLogTimer = setTimeout(function() { pollTmdbLog(offset); }, 3000);
+        tmdbLogTimer = setTimeout(function() { pollTmdbLog(offset, pid); }, 3000);
     }
 }
 

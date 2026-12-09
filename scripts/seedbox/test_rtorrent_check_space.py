@@ -15,13 +15,12 @@ import shutil
 import importlib.machinery
 import types
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load_check_space():
-    sys.modules['rtorrent_scgi'] = MagicMock()
     src = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'rtorrent-check-space')
     loader = importlib.machinery.SourceFileLoader('rtorrent_check_space', src)
     mod = types.ModuleType('rtorrent_check_space')

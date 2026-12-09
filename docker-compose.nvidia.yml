@@ -18,7 +18,6 @@ services:
       # - SHAREBOX_STREAM_MAX_CONCURRENT=4
       # - SHAREBOX_STREAM_REMUX_ENABLED=false
       # - SHAREBOX_STREAM_REMUX_MODE=off          # off | optin | on (wins over REMUX_ENABLED)
-      # - SHAREBOX_BANDWIDTH_QUOTA_TB=100
     deploy:
       resources:
         reservations:

@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>sharebox</Name>
+  <Repository>ghcr.io/ohugonnot/sharebox:latest</Repository>
+  <Registry>https://github.com/ohugonnot/sharebox/pkgs/container/sharebox</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/ohugonnot/sharebox/issues</Support>
+  <Project>https://github.com/ohugonnot/sharebox</Project>
+  <ReadMe>https://github.com/ohugonnot/sharebox#readme</ReadMe>
+  <TemplateURL>https://raw.githubusercontent.com/ohugonnot/sharebox/master/templates/sharebox.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/ohugonnot/sharebox/master/templates/icon.png</Icon>
+  <Screenshot>https://raw.githubusercontent.com/ohugonnot/sharebox/master/docs/screenshots/gundam-grid.png</Screenshot>
+  <WebUI>http://[IP]:[PORT:80]/share/</WebUI>
+  <Category>MediaServer:Video Cloud:</Category>
+  <Overview>Share files from your media folder with public links, and stream videos in the browser. Pick a file or a folder, create a link, send it. If you leave the admin password blank, a random one is printed in the container log on the first start.</Overview>
+  <Config Name="Web UI port" Target="80" Default="8080" Mode="tcp" Description="Port of the web interface." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/sharebox" Mode="rw" Description="Database, posters, stream cache and logs." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/sharebox</Config>
+  <Config Name="Media" Target="/media" Default="" Mode="ro" Description="The folder you want to share, for example /mnt/user/Media. Read-only is enough." Type="Path" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Admin password" Target="SHAREBOX_ADMIN_PASS" Default="" Mode="" Description="Used on the very first start only; change it later in the web UI. At least 8 characters, not admin, password, sharebox or changeme, or the container stops. Leave blank to get a random one in the container log and in appdata/sharebox/initial-admin-password." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Admin user" Target="SHAREBOX_ADMIN_USER" Default="admin" Mode="" Description="Name of the first admin account." Type="Variable" Display="advanced" Required="false" Mask="false">admin</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User id the app runs as. 99 is nobody, the owner of Unraid shares." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group id the app runs as. 100 is users." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="TMDB API key" Target="SHAREBOX_TMDB_API_KEY" Default="" Mode="" Description="Optional. Shows movie posters in the folder grid. Free key from themoviedb.org." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Trusted proxies" Target="SHAREBOX_TRUSTED_PROXIES" Default="" Mode="" Description="Optional. IPs or CIDRs of your reverse proxy, comma-separated, so login lockouts use the real client address." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Max streams" Target="SHAREBOX_STREAM_MAX_CONCURRENT" Default="4" Mode="" Description="How many video streams or ZIP downloads may run at the same time." Type="Variable" Display="advanced" Required="false" Mask="false">4</Config>
+  <Config Name="Remux mode" Target="SHAREBOX_STREAM_REMUX_MODE" Default="" Mode="" Description="Optional. Streams the video track as is instead of re-encoding it: less CPU, more bandwidth. off (the default when blank): never. optin: only for viewers who ask for it. on: by default for the files that allow it." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>

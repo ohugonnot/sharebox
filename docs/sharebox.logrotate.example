@@ -1,0 +1,20 @@
+# Example logrotate configuration for non-Docker installs.
+# Copy to /etc/logrotate.d/sharebox and adapt the path and user.
+#
+# Note: logrotate runs once a day, and "maxsize 4M" then rotates before ShareBox's
+# own rotation (5 MB, 3 copies) does. A log that grows past 5 MB within one day is
+# still rotated by ShareBox, so uncompressed .2/.3 files can sit next to the .N.gz.
+#
+# copytruncate is used because some logs (tmdb-worker.log) are held open by a
+# shell redirection (>>) for the whole run of the worker.
+/var/www/sharebox/data/*.log {
+    su www-data www-data
+    weekly
+    rotate 13
+    maxsize 4M
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

@@ -726,9 +726,17 @@ if (isset($_GET['web_poster_save']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $filename = $hash . '.jpg';
     $filepath = $posterDir . '/' . $filename;
 
-    $saved = (is_dir($posterDir) || @mkdir($posterDir, 0755, true)) && @imagejpeg($dst, $filepath, 92);
+    // imagejpeg() to a path answers true on a write cut short (full disk): encode in memory
+    // and check that every byte reached the file.
+    ob_start();
+    $encoded = @imagejpeg($dst, null, 92);
+    $jpeg = (string)ob_get_clean();
     imagedestroy($dst);
+    $saved = $encoded && $jpeg !== ''
+        && (is_dir($posterDir) || @mkdir($posterDir, 0755, true))
+        && @file_put_contents($filepath, $jpeg) === strlen($jpeg);
     if (!$saved) {
+        @unlink($filepath);
         poster_log('WEB_SAVE error | cannot write ' . $filepath);
         http_response_code(500);
         echo json_encode(['error' => 'cannot save poster']);

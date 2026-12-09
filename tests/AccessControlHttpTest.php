@@ -239,9 +239,9 @@ class AccessControlHttpTest extends TestCase
 
     public function testSendEmailPassesTheOwnershipCheckForTheOwnerAndTheAdmin(): void
     {
-        // mail() has no MTA here, so the answer is 200 or 500: only the ownership refusal is under test.
-        $this->assertNotSame(403, $this->sendEmail('bob', $this->linkId('bob')));
-        $this->assertNotSame(403, $this->sendEmail('boss', $this->linkId('alice')));
+        // The harness swallows mail() and reports it sent, so the owner and the admin get a plain 200.
+        $this->assertSame(200, $this->sendEmail('bob', $this->linkId('bob')));
+        $this->assertSame(200, $this->sendEmail('boss', $this->linkId('alice')));
     }
 
     /** @return array<string,array{0:string}> */

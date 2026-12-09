@@ -170,14 +170,37 @@ If `SHAREBOX_ADMIN_PASS` is omitted, a random 16-character password is printed i
 | `SHAREBOX_TMDB_API_KEY` | *(none)* | TMDB API key for poster grid |
 | `SHAREBOX_DEMO_DATA` | `false` | Create rich sample media (10s clips, dual audio/subtitles, TMDB posters); only shared if `$MEDIA_DIR/.sharebox-demo` exists |
 | `SHAREBOX_PORT` | `8080` | Host port published by `docker-compose.yml` |
-| `PUID` / `PGID` | *(unset)* | Optional user and group IDs |
+| `PUID` / `PGID` | *(unset)* | User and group IDs the app runs as: set them to the owner of your folders (see [On a NAS](#on-a-nas-synology-portainer)) |
 | `SHAREBOX_STREAM_MAX_CONCURRENT` | `4` | Max simultaneous ffmpeg processes |
 | `SHAREBOX_STREAM_REMUX_MODE` | *(unset = off)* | Remux mode: `off`, `optin` or `on` (see [Remux](#remux)); wins over `SHAREBOX_STREAM_REMUX_ENABLED` |
 | `SHAREBOX_STREAM_REMUX_ENABLED` | `false` | Legacy switch: `true` is the same as mode `on` |
-| `SHAREBOX_BANDWIDTH_QUOTA_TB` | `100` | Monthly bandwidth quota (TB) |
 | `SHAREBOX_TRUSTED_PROXIES` | *(unset)* | Reverse proxy IPs or CIDRs, comma-separated; `X-Forwarded-For` is believed only from them (see [Behind a reverse proxy](#behind-a-reverse-proxy)) |
 
 </details>
+
+### On a NAS (Synology, Portainer)
+
+On a NAS, your folders belong to your NAS user. The app runs as `www-data` (UID 82) unless you set `PUID` and `PGID`. Without them, a media folder closed to other users looks empty, and the data folder ends up owned by UID 82.
+
+Use the IDs of the NAS user who owns your media files: over SSH, `id` shows yours and `ls -ln /volume1/Media` shows the owner of the files (on Synology, enable SSH in **Control Panel > Terminal & SNMP**). The first Synology admin is usually `1026`, and the `users` group is `100`. If they differ or show `0`, use yours from `id`, as long as you can open the media folder in File Station (`0` is ignored). Create an empty data folder first (File Station on Synology), then paste this into **Container Manager > Project > Create**, or into a Portainer **Stack**:
+
+```yaml
+services:
+  sharebox:
+    image: ghcr.io/ohugonnot/sharebox:latest
+    container_name: sharebox
+    ports:
+      - "8080:80"
+    volumes:
+      - /volume1/docker/sharebox/data:/data   # create this folder first
+      - /volume1/Media:/media:ro              # the folder you want to share
+    environment:
+      - PUID=1026   # owner of your media files (never 0)
+      - PGID=100    # their group
+    restart: unless-stopped
+```
+
+Open `http://<nas-ip>:8080/share/` and log in as `admin`. The password is printed in the container log on the first start (Container Manager: **Container** > sharebox > **Details** > **Log**; Portainer: **Containers** > sharebox > **Logs**). It is also saved on the first start in `/volume1/docker/sharebox/data/initial-admin-password` (`sudo cat` it over SSH). Already started once without `PUID`/`PGID`? Stop it; if it was already in use, run `sudo chown -R 1026:100 /volume1/docker/sharebox/data` (your own IDs); then add them and rebuild (Container Manager: edit the YAML, Save, **Build**; Portainer: **Editor** > **Update the stack**). On Unraid, use the template instead: [docs/INSTALL.md](docs/INSTALL.md#4-unraid).
 
 ### One-line installer (Debian/Ubuntu)
 

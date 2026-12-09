@@ -136,7 +136,6 @@ Only `127.0.0.1:8080` must appear. Set `SHAREBOX_DEMO_DATA=true` explicitly; it 
 | `SHAREBOX_STREAM_MAX_CONCURRENT` | `4` | Max simultaneous ffmpeg processes |
 | `SHAREBOX_STREAM_REMUX_MODE` | *(unset = off)* | Remux for H.264 MKV: `off`, `optin` (`?remux=1`) or `on`; wins over the legacy switch below |
 | `SHAREBOX_STREAM_REMUX_ENABLED` | `false` | Legacy: `true` is the same as mode `on` |
-| `SHAREBOX_BANDWIDTH_QUOTA_TB` | `100` | Monthly bandwidth quota for dashboard |
 
 </details>
 
@@ -320,11 +319,10 @@ Use **Container Manager** (Docker-based, available on DS920+ and newer with DSM 
 
 1. Open **Container Manager** > **Project** > **Create**
 2. Choose a project name: `sharebox`
-3. Set the path to a shared folder, e.g. `/docker/sharebox`
-4. Paste this `docker-compose.yml`:
+3. Set the path to a shared folder, e.g. `/docker/sharebox`, and create a `data` folder inside it (File Station)
+4. Paste this `docker-compose.yml`, with `PUID` and `PGID` set to the IDs of the NAS user who owns your media files. Over SSH, `id` shows yours and `ls -ln /volume1/Media` shows the owner of the files (enable SSH in **Control Panel > Terminal & SNMP**). The first admin account is usually `1026`, and the `users` group is `100`. If they differ or show `0`, use yours from `id`, as long as you can open the media folder in File Station (`0` is ignored). Without them the app runs as UID 82: a media folder closed to other users looks empty, and `data` ends up owned by a user that does not exist on the NAS.
 
 ```yaml
-version: "3.8"
 services:
   sharebox:
     image: ghcr.io/ohugonnot/sharebox:latest
@@ -334,13 +332,15 @@ services:
       - /volume1/docker/sharebox/data:/data
       - /volume1/Media:/media:ro        # your Synology media folder
     environment:
+      - PUID=1026                       # owner of your media files (never 0)
+      - PGID=100                        # their group
       - SHAREBOX_ADMIN_USER=admin
       - SHAREBOX_ADMIN_PASS=choose-a-strong-password   # optional: random if omitted
       - SHAREBOX_TMDB_API_KEY=your_key
     restart: unless-stopped
 ```
 
-The image is multi-arch (amd64 and arm64) and has a built-in healthcheck. If `SHAREBOX_ADMIN_PASS` is omitted, read the generated password in the container's logs.
+The image is multi-arch (amd64 and arm64) and has a built-in healthcheck. If `SHAREBOX_ADMIN_PASS` is omitted, read the generated password in the container's logs. It is also saved on the first start in `/volume1/docker/sharebox/data/initial-admin-password` (`sudo cat` it over SSH). Already started once without `PUID`/`PGID`? Stop the project; if it was already in use, run `sudo chown -R 1026:100 /volume1/docker/sharebox/data` (your own IDs); then add them to the YAML, Save, and **Build** again.
 
 5. Click **Build** — Container Manager pulls the image and starts the container.
 6. Access at `http://NAS-IP:8080/share`
@@ -360,19 +360,26 @@ In DSM: **Control Panel > External Access > Router Configuration** — forward e
 
 ## 4. Unraid
 
-### Via Community Applications
+### Via the template (Community Applications listing pending)
 
-1. Open the **Apps** tab and search for `sharebox`
-2. Click **Install**, fill in:
-   - **Media path**: your Unraid share (e.g. `/mnt/user/Media`)
-   - **Data path**: `/mnt/user/appdata/sharebox`
-   - **Port**: `8080` (or any free port)
-   - **Admin user / password**
-3. Apply — the container starts automatically.
+ShareBox is not listed in the Apps tab yet. Until it is, install it from its template:
+
+1. Open the Unraid terminal (the `>_` icon at the top right) and save the template as one of your own:
+   ```bash
+   mkdir -p /boot/config/plugins/dockerMan/templates-user
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-sharebox.xml \
+     https://raw.githubusercontent.com/ohugonnot/sharebox/master/templates/sharebox.xml
+   ```
+2. Open the **Docker** tab, click **Add Container**, and pick **sharebox** in the **Template** list.
+3. Set **Media** to your Unraid share (e.g. `/mnt/user/Media`), then check **Data** (`/mnt/user/appdata/sharebox`) and **Web UI port** (`8080`, or any free port).
+4. Click **Apply**. The container starts. With a blank **Admin password**, the random one is in the container log (Docker tab, click the ShareBox icon, then **Logs**) and in `/mnt/user/appdata/sharebox/initial-admin-password` (`cat` it from the terminal). The user is `admin`, or the **Admin user** value if you changed it. The password field is read on the very first start only: change the password later in the web UI.
+5. Click the ShareBox icon and choose **WebUI** to open `http://<server>:<port>/share/`.
+
+Once ShareBox is listed in the Apps tab, you can search for `sharebox` there instead.
 
 ### Manual Docker template
 
-If the CA template isn't available yet, add the container manually:
+You can also fill the same fields by hand:
 
 | Field | Value |
 |---|---|
@@ -382,6 +389,8 @@ If the CA template isn't available yet, add the container manually:
 | Architecture | amd64 and arm64 (same tag) |
 | Volume: data | `/mnt/user/appdata/sharebox` → `/data` |
 | Volume: media | `/mnt/user/Media` → `/media` (read-only) |
+| Env: `PUID` | `99` (`nobody`, the owner of Unraid shares) |
+| Env: `PGID` | `100` (`users`) |
 | Env: `SHAREBOX_ADMIN_PASS` | a strong password (optional; random and logged once if omitted) |
 | Env: `SHAREBOX_TMDB_API_KEY` | your key |
 
@@ -566,6 +575,15 @@ This sets up:
 - Passive SQLite backup to `share.db.bak` (hourly)
 - HLS temp directory cleanup (every 15 min)
 - SQLite cache pruning (daily at 4 AM)
+
+### Log rotation
+
+ShareBox rotates its own logs at 5 MB and keeps 3 copies. To rotate them with logrotate instead (weekly, compressed):
+
+```bash
+sudo cp /var/www/sharebox/docs/sharebox.logrotate.example /etc/logrotate.d/sharebox
+# Edit the path and the user if your install differs from /var/www/sharebox and www-data
+```
 
 ---
 
