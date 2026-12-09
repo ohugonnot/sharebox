@@ -37,6 +37,12 @@ jobs:
       - name: Smoke test
         run: SHAREBOX_IMAGE=sharebox:smoke bash tests/docker/smoke.sh
 
+      - name: Unraid template
+        run: SHAREBOX_IMAGE=sharebox:smoke bash tests/docker/unraid-template.sh
+
+      - name: Media folder group
+        run: SHAREBOX_IMAGE=sharebox:smoke bash tests/docker/media-group.sh
+
       - name: Security checks (image)
         run: SHAREBOX_IMAGE=sharebox:smoke bash tests/docker/security.sh
 

@@ -1,12 +1,13 @@
 <?php
 require_once __DIR__ . "/auth_check.php";
 /**
- * API active_torrents — Liste des torrents actifs via qBittorrent API
+ * Active torrents for the dashboard, from rTorrent (SCGI socket) or qBittorrent (web API).
  */
 require_once __DIR__ . '/dashboard_helpers.php';
 require_once __DIR__ . '/../functions.php';
 
-if (!defined('QBITTORRENT_URL')) {
+$qbittorrentConfigured = defined('QBITTORRENT_URL');
+if (!$qbittorrentConfigured) {
     define('QBITTORRENT_URL', 'http://localhost:8181');
 }
 
@@ -75,14 +76,89 @@ function get_torrents_from_qbittorrent(string $baseUrl = QBITTORRENT_URL): array
         return ['downloads' => [], 'uploads' => [], 'error' => 'invalid response'];
     }
 
+    $rows = [];
+    foreach ($torrents as $t) {
+        $rows[] = [
+            'name'      => $t['name'] ?? '?',
+            'up_rate'   => (int)($t['upspeed'] ?? 0),
+            'down_rate' => (int)($t['dlspeed'] ?? 0),
+            'progress'  => round(($t['progress'] ?? 0) * 100, 1),
+        ];
+    }
+    return summarize_torrents($rows);
+}
+
+/**
+ * Lists the active torrents of the rTorrent instance behind an SCGI socket.
+ * @return array<string, mixed>
+ */
+function get_torrents_from_rtorrent(string $sockPath): array
+{
+    $request = '<?xml version="1.0"?><methodCall><methodName>d.multicall2</methodName><params>'
+        . '<param><value><string></string></value></param>'
+        . '<param><value><string>main</string></value></param>';
+    foreach (['d.name=', 'd.up.rate=', 'd.down.rate=', 'd.completed_bytes=', 'd.size_bytes='] as $field) {
+        $request .= '<param><value><string>' . $field . '</string></value></param>';
+    }
+    $request .= '</params></methodCall>';
+
+    $response = rtorrent_scgi_call($sockPath, $request);
+    if ($response === null) {
+        return ['downloads' => [], 'uploads' => [], 'error' => 'rTorrent unavailable'];
+    }
+    // Debian's php-fpm ships without php-xml, so the reply is read with a regex.
+    if (str_contains($response, '<fault>')
+        || !str_contains($response, '<methodResponse>')
+        || preg_match_all('#<(string|i4|i8|int)>(.*?)</\1>|<string\s*/>#s', $response, $m) === false
+        || count($m[0]) % 5 !== 0) {
+        return ['downloads' => [], 'uploads' => [], 'error' => 'invalid response'];
+    }
+
+    $rows = [];
+    foreach (array_chunk($m[2], 5) as [$name, $up, $down, $completed, $size]) {
+        $rows[] = [
+            'name'      => html_entity_decode($name, ENT_QUOTES | ENT_XML1, 'UTF-8'),
+            'up_rate'   => (int)$up,
+            'down_rate' => (int)$down,
+            'progress'  => (int)$size > 0 ? round((int)$completed / (int)$size * 100, 1) : 0.0,
+        ];
+    }
+    return summarize_torrents($rows);
+}
+
+function rtorrent_scgi_call(string $sockPath, string $body): ?string
+{
+    $conn = @stream_socket_client('unix://' . $sockPath, $errno, $errstr, 3);
+    if ($conn === false) {
+        return null;
+    }
+    stream_set_timeout($conn, 3);
+    $headers = "CONTENT_LENGTH\0" . strlen($body) . "\0SCGI\0" . "1\0";
+    fwrite($conn, strlen($headers) . ':' . $headers . ',' . $body);
+    $response = stream_get_contents($conn);
+    $timedOut = stream_get_meta_data($conn)['timed_out'];
+    fclose($conn);
+    if ($response === false || $timedOut) {
+        return null;
+    }
+    $headerEnd = strpos($response, "\r\n\r\n");
+    return $headerEnd === false ? $response : substr($response, $headerEnd + 4);
+}
+
+/**
+ * @param list<array{name: string, up_rate: int, down_rate: int, progress: float}> $rows
+ * @return array<string, mixed>
+ */
+function summarize_torrents(array $rows): array
+{
     $downloads = [];
     $uploads   = [];
 
-    foreach ($torrents as $t) {
-        $name      = $t['name'] ?? '?';
-        $up_rate   = (int)($t['upspeed'] ?? 0);
-        $down_rate = (int)($t['dlspeed'] ?? 0);
-        $progress  = round(($t['progress'] ?? 0) * 100, 1);
+    foreach ($rows as $row) {
+        $name      = $row['name'];
+        $up_rate   = $row['up_rate'];
+        $down_rate = $row['down_rate'];
+        $progress  = $row['progress'];
 
         // Seuil : 50 KB/s minimum pour apparaître
         if ($down_rate > 51200) {
@@ -106,12 +182,6 @@ function get_torrents_from_qbittorrent(string $baseUrl = QBITTORRENT_URL): array
     return ['downloads' => $downloads, 'uploads' => $uploads];
 }
 
-// Legacy alias
-function get_torrents_from_rtorrent(string $sockPath = ''): array
-{
-    return get_torrents_from_qbittorrent();
-}
-
 // Sortie HTTP uniquement si appelé directement
 if (php_sapi_name() !== 'cli') {
     header('Content-Type: application/json');
@@ -122,7 +192,14 @@ if (php_sapi_name() !== 'cli') {
         readfile($cacheFile);
         exit;
     }
-    $json = json_encode(get_torrents_from_qbittorrent());
+    // rTorrent first when its socket is on disk: a QBITTORRENT_URL may be left over from an old setup.
+    // rTorrent leaves the socket behind when it stops, so a configured qBittorrent still gets its turn.
+    $rtSock = defined('RTORRENT_SOCK') ? RTORRENT_SOCK : '';
+    $torrents = $rtSock !== '' && file_exists($rtSock) ? get_torrents_from_rtorrent($rtSock) : null;
+    if ($torrents === null || (($torrents['error'] ?? '') === 'rTorrent unavailable' && $qbittorrentConfigured)) {
+        $torrents = get_torrents_from_qbittorrent();
+    }
+    $json = json_encode($torrents);
     @file_put_contents($cacheFile, $json);
     echo $json;
 }

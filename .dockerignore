@@ -27,3 +27,5 @@ composer.json
 package.json
 package-lock.json
 Dockerfile*
+templates/
+ca_profile.xml

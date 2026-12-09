@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg rar unrar
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg rar unrar rtorrent
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -100,3 +100,13 @@ jobs:
 
       - name: PHPStan static analysis
         run: vendor/bin/phpstan analyse --no-progress
+
+  seedbox-scripts:
+    runs-on: ubuntu-latest
+    name: Seedbox scripts (Python)
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run seedbox script tests
+        run: python3 -m unittest discover -s scripts/seedbox -p 'test_*.py'
