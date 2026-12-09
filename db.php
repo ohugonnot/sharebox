@@ -433,3 +433,8 @@ function purge_probe_cache(PDO $db): int {
     $stmt2->execute();
     return $count + $stmt2->rowCount();
 }
+
+// Next to the database, so it is writable and survives a container rebuild (the app dir is root-owned in Docker).
+function poster_dir(): string {
+    return dirname(DB_PATH) . '/posters';
+}

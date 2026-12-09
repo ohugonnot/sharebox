@@ -175,7 +175,7 @@ def main():
     nvme_path = conf['NVME_DOWNLOADS']
     raid_path = conf['RAID_DOWNLOADS']
     QB_URL    = conf.get('QBITTORRENT_URL', 'http://127.0.0.1:8181')
-    QB_USER   = conf.get('QBITTORRENT_USER', 'ropixv2')
+    QB_USER   = conf.get('QBITTORRENT_USER', 'seedbox')
     QB_PASS   = conf.get('QBITTORRENT_PASS', '')
 
     qb_login()

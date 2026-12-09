@@ -214,10 +214,10 @@ Use **Raspberry Pi OS Lite 64-bit** (Debian Bookworm base). The 64-bit image is 
 
 ```bash
 sudo apt update && sudo apt upgrade -y
-sudo apt install -y nginx ffmpeg php8.2-fpm php8.2-sqlite3 php8.2-mbstring git zip apache2-utils
+sudo apt install -y nginx ffmpeg php-fpm php-sqlite3 php-mbstring php-curl php-gd git zip apache2-utils
 ```
 
-> If `php8.2-fpm` is not found, try `php-fpm` — Bookworm ships 8.2 by default.
+> The unversioned `php-*` packages install the PHP of the distribution: 8.2 on Bookworm, 8.4 on Trixie.
 
 ### Clone and configure
 
@@ -281,6 +281,7 @@ Or add the include inside your existing default server block, then:
 
 ```bash
 sudo ln -s /etc/nginx/sites-available/sharebox /etc/nginx/sites-enabled/
+sudo rm /etc/nginx/sites-enabled/default   # the stock site would answer instead; skip if you edited it above
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
@@ -394,16 +395,23 @@ If the CA template isn't available yet, add the container manually:
 curl -fsSL https://raw.githubusercontent.com/ohugonnot/sharebox/master/install.sh | sudo bash
 ```
 
-Prompts for media path, admin credentials, and web server choice. It needs a terminal (no unattended mode): with `curl ... | sudo bash` the questions are read from `/dev/tty`, and without one it stops with an error. Installs everything and configures nginx or Apache automatically.
+Prompts for media path, admin credentials, and web server choice. It needs a terminal (no unattended mode): with `curl ... | sudo bash` the questions are read from `/dev/tty`, and without one it stops with an error. Installs everything and configures nginx or Apache automatically, with the cron jobs. Tested on Debian 12 (PHP 8.2) and Debian 13 (PHP 8.4).
+
+The installer disables the default site of nginx or Apache only while nobody uses it (the unmodified file of the package, nothing but the placeholder page in `/var/www/html`, and no other site enabled), so that ShareBox answers on port 80. A default site you use stays, like every other site. At the end the installer asks the web server for `/share/` without a host name, and when another site answers it tells you to set the server name in its own file. On Apache, it also warns in bold when `/share/login.php` answers there without a password. On Apache, PHP-FPM is wired to ShareBox alone: the other sites keep the PHP setup they had.
+
+It can be run again. The installer records a checksum of the site file it writes in `/var/lib/sharebox/`. A file that still matches it is replaced by the new version. A file changed since (server name, HTTPS) is kept, and the new version is written to `/var/lib/sharebox/proposed/` for you to compare. A file left by an older installer has no checksum: it is kept too, with two exceptions: the web server refuses the configuration with it, or it is an Apache file with a `Require all granted` directly in the `<Directory>` of the install directory (or in a `<RequireAny>` or `<IfModule>` there), which lets anyone reach `/share/` without the browser password (the Apache file of older installers did that). The new version then takes over when the web server accepts it, and the old file moves to `/var/lib/sharebox/replaced/`: merge back from it what you had added (HTTPS, server name). When the web server refuses the new version, the installer stops with an error and leaves the old file in place: fix it by hand from `/var/lib/sharebox/proposed/`. The other users of `/etc/sharebox.htpasswd` are kept, and so are the existing ShareBox accounts and their passwords: a new password typed on a second run only changes the one the browser asks for.
 
 ### First admin password
 
-The first visit to the login page creates `admin` with a random password (unless `SHAREBOX_ADMIN_USER` and `SHAREBOX_ADMIN_PASS` are set). It is written to `data/initial-admin-password` next to `share.db` (mode 0600, not in the web server log): `sudo cat /var/www/sharebox/data/initial-admin-password`. The file is deleted once the admin password has been changed.
+The installer creates the admin account with the username and password you typed. They are asked twice: by the browser (HTTP auth in front of `/share`), then by the login page.
+
+With the manual installation below, the first visit to the login page creates `admin` with a random password (unless `SHAREBOX_ADMIN_USER` and `SHAREBOX_ADMIN_PASS` are set). It is written to `data/initial-admin-password` next to `share.db` (mode 0600, not in the web server log): `sudo cat /var/www/sharebox/data/initial-admin-password`. The file is deleted once the admin password has been changed.
 
 ### Manual installation
 
 ```bash
-sudo apt install -y git ffmpeg zip nginx php8.2-fpm php8.2-sqlite3 php8.2-mbstring apache2-utils
+# The unversioned php-* packages install the PHP of the distribution (8.2 on Debian 12, 8.4 on Debian 13)
+sudo apt install -y git ffmpeg zip cron nginx php-fpm php-sqlite3 php-mbstring php-curl php-gd apache2-utils
 
 sudo git clone https://github.com/ohugonnot/sharebox.git /var/www/sharebox
 sudo cp /var/www/sharebox/config.example.php /var/www/sharebox/config.php
@@ -431,9 +439,15 @@ server {
         alias /var/www/sharebox/favicon.svg;
     }
 
-    location ^~ /share {
+    # A bare "/share" prefix would also map /share.bak.1/ to the directory next to the install dir.
+    location = /share {
         absolute_redirect off;
-        alias /var/www/sharebox;
+        return 301 /share/;
+    }
+
+    location ^~ /share/ {
+        absolute_redirect off;
+        alias /var/www/sharebox/;
         auth_basic "ShareBox";
         auth_basic_user_file /etc/sharebox.htpasswd;
 
@@ -449,7 +463,8 @@ server {
             # PATH_INFO: php-fpm would run the script a '.php/x' URL ends in, past the denies above.
             if (!-f $request_filename) { return 404; }
             include fastcgi_params;
-            fastcgi_pass unix:/run/php/php8.2-fpm.sock;
+            # Debian and Ubuntu point this socket at the installed PHP version.
+            fastcgi_pass unix:/run/php/php-fpm.sock;
             fastcgi_param SCRIPT_FILENAME $request_filename;
         }
         location ~ \.php$ { return 404; }
@@ -460,7 +475,7 @@ server {
 
     location ~ "^/dl/([a-z0-9][a-z0-9-]{1,50})$" {
         include fastcgi_params;
-        fastcgi_pass unix:/run/php/php8.2-fpm.sock;
+        fastcgi_pass unix:/run/php/php-fpm.sock;
         fastcgi_param SCRIPT_FILENAME /var/www/sharebox/download.php;
         fastcgi_param QUERY_STRING token=$1&$args;
     }
@@ -474,6 +489,8 @@ server {
 
 ```bash
 sudo ln -s /etc/nginx/sites-available/sharebox.conf /etc/nginx/sites-enabled/
+# Reaching the server by IP, or by a name other than server_name? The stock site would answer instead:
+sudo rm /etc/nginx/sites-enabled/default
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
@@ -482,38 +499,54 @@ sudo nginx -t && sudo systemctl reload nginx
 <details>
 <summary>Apache config</summary>
 
-> **Untested variant.** The nginx setup is the supported one. The Apache config
-> below aliases the whole install directory under `/dl` and `/share`, which can
-> expose files such as `config.php` or `data/` if `AllowOverride`/`.htaccess` is
-> not honoured, and it has not been attacked the way the nginx one has. On
-> Apache, include-only `.php` files (`functions.php`, `db.php`, ...) stay directly
-> reachable; nginx or Docker is the supported setup. Check
-> that `/share/data/share.db` and `/share/.git/config` answer 403 or 404 before
-> exposing it.
+> **Less tested variant.** nginx or Docker is the supported setup: the nginx
+> config has been attacked, this one has not. On Apache, include-only `.php`
+> files (`functions.php`, `db.php`, ...) stay directly reachable behind the HTTP
+> auth. Check that `/share/data/share.db`, `/share/config.php` and
+> `/share/.git/config` answer 401, 403 or 404 before exposing it.
+
+Install `apache2` instead of `nginx` in the first command, then create
+`/etc/apache2/sites-available/sharebox.conf`:
 
 ```apache
-Alias /share /var/www/sharebox
-Alias /dl /var/www/sharebox
+<VirtualHost *:80>
+    Alias /share /var/www/sharebox
 
-<Directory /var/www/sharebox>
-    AllowOverride All
-    Require all granted
-    AuthType Basic
-    AuthName "ShareBox"
-    AuthUserFile /etc/sharebox.htpasswd
-    Require valid-user
-</Directory>
+    # Public download URLs
+    RewriteEngine On
+    RewriteRule "^/dl/([a-z0-9][a-z0-9-]{1,50})$" "/share/download.php?token=$1" [QSA,PT]
 
-<LocationMatch "^/dl/">
-    Require all granted
-</LocationMatch>
+    RedirectMatch 404 "^/share/\."
+
+    <Directory /var/www/sharebox>
+        AllowOverride All
+
+        AuthType Basic
+        AuthName "ShareBox"
+        AuthUserFile /etc/sharebox.htpasswd
+        Require valid-user
+
+        # Here and not with a2enconf php-fpm: that one moves every site of the server to FPM.
+        # Debian and Ubuntu point this socket at the installed PHP version.
+        <FilesMatch "\.php$">
+            SetHandler "proxy:unix:/run/php/php-fpm.sock|fcgi://localhost"
+        </FilesMatch>
+
+        # Reached through /dl/, no auth
+        <Files "download.php">
+            Require all granted
+        </Files>
+    </Directory>
+</VirtualHost>
 ```
 
 In `config.php`, set `define('XACCEL_PREFIX', '');` — Apache doesn't support X-Accel-Redirect.
 
 ```bash
-sudo a2enmod rewrite
+sudo a2enmod rewrite proxy_fcgi setenvif
 sudo a2ensite sharebox
+# Reaching the server by IP, or by a name with no ServerName here? The stock site would answer instead:
+sudo a2dissite 000-default
 sudo systemctl reload apache2
 ```
 
@@ -525,6 +558,8 @@ sudo systemctl reload apache2
 sudo cp /var/www/sharebox/cron/sharebox.cron /etc/cron.d/sharebox
 # Edit paths if your install dir is different from /var/www/sharebox
 ```
+
+The installer does this for you; the step is for the manual installation.
 
 This sets up:
 - Network speed recording (every minute, for dashboard graph)
@@ -603,7 +638,7 @@ docker run --rm -v sharebox-data:/data -v /backup:/out alpine \
 **Blank page / 500 error**
 ```bash
 # Check PHP-FPM is running
-sudo systemctl status php8.2-fpm
+sudo systemctl status 'php*-fpm'
 
 # Check permissions on data/
 ls -la /var/www/sharebox/data   # should be owned by www-data

@@ -7,7 +7,7 @@ import { test, expect, Page } from '@playwright/test';
 import * as fs from 'node:fs';
 import { createFixtures, removeFixtures, startServer, snapshotTmp, cleanTmp, makePdf, TestServer } from './reader-audio-fixtures';
 
-const SHOTS = '/home/folken/audit-screens/lot3/sharebox';
+const SHOTS = 'test-results/screens/mobile-toolbar';
 let dir = '';
 let srv: TestServer;
 let tmpBefore: Set<string>;

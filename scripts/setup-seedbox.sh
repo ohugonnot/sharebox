@@ -5,7 +5,7 @@
 #
 # Variables surchargeables :
 #   SEEDBOX_IFACE    interface reseau NIC (defaut: enp59s0f0)
-#   SEEDBOX_USER     utilisateur rtorrent principal (defaut: ropixv2)
+#   SEEDBOX_USER     utilisateur rtorrent principal (defaut: seedbox)
 #   DEPLOY_RTCONFIG  generer .rtorrent.rc depuis le template (opt-in)
 
 set -e
@@ -19,7 +19,7 @@ LOG_DIR="${SHAREBOX_DIR}/data/logs"
 STATE_DIR="${SHAREBOX_DIR}/data"
 
 SEEDBOX_IFACE="${SEEDBOX_IFACE:-enp59s0f0}"
-SEEDBOX_USER="${SEEDBOX_USER:-ropixv2}"
+SEEDBOX_USER="${SEEDBOX_USER:-seedbox}"
 RTORRENT_SOCK="/var/run/rtorrent/${SEEDBOX_USER}.sock"
 
 if [ "$EUID" -ne 0 ]; then
@@ -91,7 +91,7 @@ echo "  sysctl, udev, irq-affinity deployes"
 
 # 6. Migrer trackers-state.json si besoin
 echo "[6/9] Migration de l'etat des trackers..."
-OLD_STATE="/var/lib/ropixv2-trackers.json"
+OLD_STATE="/var/lib/${SEEDBOX_USER}-trackers.json"
 NEW_STATE="${STATE_DIR}/trackers-state.json"
 if [ -f "$OLD_STATE" ] && [ ! -f "$NEW_STATE" ]; then
     cp "$OLD_STATE" "$NEW_STATE"
@@ -106,9 +106,9 @@ fi
 echo "[7/9] Deploiement du cron seedbox..."
 cp "${SHAREBOX_DIR}/cron/seedbox.cron" /etc/cron.d/seedbox
 chmod 644 /etc/cron.d/seedbox
-if [ -f /etc/cron.d/ropixv2-torrent ]; then
-    rm /etc/cron.d/ropixv2-torrent
-    echo "  /etc/cron.d/ropixv2-torrent supprime"
+if [ -f /etc/cron.d/${SEEDBOX_USER}-torrent ]; then
+    rm /etc/cron.d/${SEEDBOX_USER}-torrent
+    echo "  /etc/cron.d/${SEEDBOX_USER}-torrent supprime"
 fi
 echo "  /etc/cron.d/seedbox installe"
 

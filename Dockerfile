@@ -8,7 +8,13 @@ RUN apk add --no-cache \
         curl \
         zip \
         sqlite-dev \
-    && docker-php-ext-install pdo_sqlite \
+        libjpeg-turbo \
+        libpng \
+        libwebp \
+    && apk add --no-cache --virtual .gd-build libjpeg-turbo-dev libpng-dev libwebp-dev \
+    && docker-php-ext-configure gd --with-jpeg --with-webp \
+    && docker-php-ext-install pdo_sqlite gd \
+    && apk del .gd-build \
     && mkdir -p /data /media /run/nginx
 
 # Optional: Intel VAAPI GPU transcoding support

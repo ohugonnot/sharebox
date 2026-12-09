@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Ejecte les peers qui telechargent trop lentement depuis ropixv2.
+Ejecte les peers qui telechargent trop lentement depuis la seedbox.
 Criteres : 0 < up_rate < THRESHOLD_KB*1024, sur torrents avec >= MIN_PEERS peers.
 """
 import sys

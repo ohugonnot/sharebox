@@ -220,18 +220,26 @@ fi
 # ============================================================================
 RENDER_DIR="$(mktemp -d)"
 trap 'rm -rf "$RENDER_DIR"; cleanup' EXIT
-# install.sh writes its nginx conf from a heredoc: render it with test values.
+# install.sh writes its nginx conf from a heredoc: render the whole site a fresh install gets,
+# with the installer's own server block around the locations.
 {
     echo 'INSTALL_DIR=/var/www/sharebox; PHP_SOCK=/run/php/php8.2-fpm.sock; HTPASSWD_FILE=/etc/sharebox.htpasswd'
+    grep -E '^ *NGINX_SERVER_(OPEN|CLOSE)=' "$ROOT/install.sh"
     echo 'cat <<NGINXEOF'
     sed -n '/<<NGINXEOF/,/^NGINXEOF$/p' "$ROOT/install.sh" | sed '1d;$d'
     echo 'NGINXEOF'
 } | bash > "$RENDER_DIR/installer.conf"
+{
+    printf 'events {}\nhttp {\n  include /etc/nginx/mime.types;\n'
+    sed 's/listen 80;/listen 8080;/; s/listen \[::\]:80;/listen [::]:8080;/' "$RENDER_DIR/installer.conf"
+    printf '}\n'
+} > "$RENDER_DIR/installer.full.conf"
+grep -q 'listen 8080;' "$RENDER_DIR/installer.full.conf" || fail "install.sh does not render its own nginx server block"
 cp "$ROOT/nginx.conf.example" "$RENDER_DIR/example.conf"
 cp "$ROOT/docker/nginx.conf" "$RENDER_DIR/docker.conf"
 printf '%s\n' "# generated" > "$RENDER_DIR/sharebox-realip.conf"
-# The bare-metal snippets live inside a server block.
-for name in installer example; do
+# The example is a snippet that lives inside a server block.
+for name in example; do
     {
         printf 'events {}\nhttp {\n  include /etc/nginx/mime.types;\n  server {\n    listen 8080;\n    root /srv;\n'
         printf '    location = /favicon.ico { return 204; }\n'
@@ -268,7 +276,8 @@ done
 # Behaviour of the bare-metal copies (the docker one is attacked through the real image).
 docker exec "$NGX" sh -c '
     ln -sfn /var/www/sharebox /srv/share
-    mkdir -p /var/www/sharebox/tools /var/www/sharebox/.git /var/www/sharebox/data
+    mkdir -p /var/www/sharebox/tools /var/www/sharebox/.git /var/www/sharebox/data /var/www/sharebox.bak.1/data
+    echo db > /var/www/sharebox.bak.1/data/share.db
     echo "<?php secret" > /var/www/sharebox/tools/x.php
     echo "[core]" > /var/www/sharebox/.git/config
     echo "<?php index" > /var/www/sharebox/index.php
@@ -276,7 +285,7 @@ docker exec "$NGX" sh -c '
     echo "<?php include-only" > /var/www/sharebox/browse.php
     echo hello > /var/www/sharebox/real.txt
     echo "u:{PLAIN}p" > /etc/sharebox.htpasswd
-    chown -R nginx /var/www/sharebox'
+    chown -R nginx /var/www/sharebox /var/www/sharebox.bak.1'
 for name in installer example manual; do
     docker exec "$NGX" sh -c "nginx -c /etc/nginx/$name.full.conf" >/dev/null 2>&1 || { fail "nginx did not start with the $name config"; continue; }
     sleep 1
@@ -288,6 +297,11 @@ for name in installer example manual; do
     done
     loc="$(docker exec "$NGX" sh -c "curl -sI -u u:p http://127.0.0.1:8080/share" 2>/dev/null | tr -d '\r' | sed -n 's/^[Ll]ocation: //p' || true)"
     [ "$loc" = /share/ ] && ok "$name conf: /share redirects to $loc" || fail "$name conf: /share redirects to '$loc', expected /share/"
+    # install.sh moves an old install dir to <dir>.bak.<ts>: that sibling is not part of /share.
+    if [ "$name" != example ]; then
+        got="$(docker exec "$NGX" sh -c "curl -s -o /dev/null -w '%{http_code}' -u u:p http://127.0.0.1:8080/share.bak.1/data/share.db" 2>/dev/null || true)"
+        [ "$got" = 404 ] && ok "$name conf: /share.bak.1/data/share.db = $got" || fail "$name conf: /share.bak.1/data/share.db returned $got, expected 404"
+    fi
     docker exec "$NGX" nginx -c "/etc/nginx/$name.full.conf" -s stop >/dev/null 2>&1 || true
     sleep 1
 done
@@ -303,6 +317,118 @@ allow_lines="$(for f in "${copies[@]}"; do grep -h 'location ~ \^/share/(index|'
 distinct="$(printf '%s\n' "$allow_lines" | sort -u | grep -c . || true)"
 [ "$distinct" = 1 ] && ok "allowlist line identical in ${#copies[@]} files" \
     || fail "allowlist line differs across ${copies[*]}: $distinct variants"
+
+# ============================================================================
+# Apache: the site install.sh writes parses, keeps /share behind the HTTP auth and hands PHP to FPM
+# ============================================================================
+{
+    echo 'INSTALL_DIR=/var/www/sharebox; PHP_SOCK=/run/php/php8.2-fpm.sock; HTPASSWD_FILE=/etc/sharebox.htpasswd'
+    echo 'cat <<APACHEEOF'
+    sed -n '/<<APACHEEOF/,/^APACHEEOF$/p' "$ROOT/install.sh" | sed '1d;$d'
+    echo 'APACHEEOF'
+} | bash > "$RENDER_DIR/apache-installer.conf"
+grep -E '^ *a2enmod ' "$ROOT/install.sh" > "$RENDER_DIR/apache-modules.sh"
+
+APA="sbsec-apache-$SUFFIX"; CONTAINERS+=("$APA")
+docker run -d --name "$APA" -v "$ROOT:/var/www/sharebox:ro" "$DEBIAN" sleep 900 >/dev/null
+docker cp "$RENDER_DIR/apache-installer.conf" "$APA:/tmp/sharebox.conf"
+docker cp "$RENDER_DIR/apache-modules.sh" "$APA:/tmp/apache-modules.sh"
+docker exec "$APA" sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 curl' >/dev/null 2>&1 \
+    || { echo "FAIL: cannot install apache2 in the test container (network?)" >&2; exit 1; }
+docker exec "$APA" bash -c 'cp /tmp/sharebox.conf /etc/apache2/sites-available/sharebox.conf
+    . /tmp/apache-modules.sh; a2ensite sharebox >/dev/null; a2dissite 000-default >/dev/null'
+if docker exec "$APA" apachectl configtest >/dev/null 2>&1; then
+    ok "apachectl configtest installer config"
+else
+    fail "apachectl configtest rejects the installer config: $(docker exec "$APA" apachectl configtest 2>&1 | head -3 | tr '\n' ' ')"
+fi
+docker exec "$APA" apachectl start >/dev/null 2>&1 || fail "apache did not start with the installer config"
+sleep 1
+# No FPM runs here: 503 is Apache failing to reach the socket, so the request was handed to PHP
+# (200 would be the script source, 401 would put the public URL behind the HTTP auth).
+for case in "share/:401" "share/config.php:401" "share/.git/config:404" "dl/abc123:503"; do
+    path="${case%:*}"; want="${case##*:}"
+    got="$(docker exec "$APA" sh -c "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/$path" 2>/dev/null || true)"
+    [ "$got" = "$want" ] && ok "apache installer conf, no credentials: /$path = $got" || fail "apache installer conf, no credentials: /$path returned $got, expected $want"
+done
+
+# install.sh must tell an Apache site file that opens /share/ to everybody from one that does not:
+# the Apache file of older installers did, and a rerun replaces such a file.
+sed -n '/^apache_share_open() {$/,/^}$/p' "$ROOT/install.sh" > "$RENDER_DIR/apache-share-open.sh"
+grep -q '^}$' "$RENDER_DIR/apache-share-open.sh" || fail "install.sh has no apache_share_open function"
+mkdir -p "$RENDER_DIR/sites"
+# What the installer of the last release wrote.
+cat > "$RENDER_DIR/sites/open-legacy" <<'SITE'
+Alias /share /var/www/sharebox
+
+<Directory /var/www/sharebox>
+    AllowOverride All
+    Require all granted
+
+    AuthType Basic
+    AuthUserFile /etc/sharebox.htpasswd
+    Require valid-user
+</Directory>
+SITE
+cat > "$RENDER_DIR/sites/open-edited" <<'SITE'
+<VirtualHost *:443>
+    ServerName share.example
+    <Directory "/var/www/sharebox/">
+        <IfModule mod_authz_core.c>
+            <RequireAny>
+                require  all GRANTED
+                Require valid-user
+            </RequireAny>
+        </IfModule>
+    </Directory>
+</VirtualHost>
+SITE
+cat > "$RENDER_DIR/sites/closed-commented" <<'SITE'
+<Directory /var/www/sharebox>
+    # Require all granted
+    Require valid-user
+</Directory>
+SITE
+cat > "$RENDER_DIR/sites/closed-require-all" <<'SITE'
+<Directory /var/www/sharebox>
+    <RequireAll>
+        Require all granted
+        Require valid-user
+    </RequireAll>
+</Directory>
+SITE
+cat > "$RENDER_DIR/sites/closed-other-directory" <<'SITE'
+<Directory /var/www/html>
+    Require all granted
+</Directory>
+<Directory /var/www/sharebox>
+    Require valid-user
+</Directory>
+<Directory /var/www/sharebox.bak.1>
+    Require all granted
+</Directory>
+SITE
+cat > "$RENDER_DIR/sites/closed-after-directory" <<'SITE'
+<Directory /var/www/sharebox>
+    Require valid-user
+    <Files "download.php">
+        Require all granted
+    </Files>
+</Directory>
+<LocationMatch "^/public/">
+    Require all granted
+</LocationMatch>
+SITE
+cp "$RENDER_DIR/apache-installer.conf" "$RENDER_DIR/sites/closed-installer"
+cp "$RENDER_DIR/installer.conf" "$RENDER_DIR/sites/closed-nginx"
+docker cp "$RENDER_DIR/sites" "$APA:/tmp/sites"
+docker cp "$RENDER_DIR/apache-share-open.sh" "$APA:/tmp/apache-share-open.sh"
+for site in "$RENDER_DIR"/sites/*; do
+    site="${site##*/}"; want="${site%%-*}"
+    docker exec "$APA" bash -c "INSTALL_DIR=/var/www/sharebox; . /tmp/apache-share-open.sh; apache_share_open /tmp/sites/$site" \
+        && got=open || got=closed
+    [ "$got" = "$want" ] && ok "install.sh reads the Apache site file $site as $got" || fail "install.sh reads the Apache site file $site as $got, expected $want"
+done
 
 # ============================================================================
 # install.sh prompts must read the terminal (curl | bash gives it the script as stdin)

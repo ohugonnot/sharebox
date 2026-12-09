@@ -1,10 +1,10 @@
 /**
  * E2E: PDF reader and audiobook player in the public share listing.
  *
- * Self-contained: builds fixtures in /home/folken/.sharebox_e2e_<hex>/, starts its own
+ * Self-contained: builds fixtures in ~/.sharebox_e2e_<hex>/, starts its own
  * php -S (router in reader-audio-router.php) and removes everything in afterAll.
  * Run: npx playwright test -c playwright.reader-audio.config.ts
- * Screenshots: /home/folken/sharebox-screens/sb-<desktop|mobile>-<step>.png
+ * Screenshots: test-results/screens/reader-audio/sb-<desktop|mobile>-<step>.png
  */
 import { test as base, expect, Page, Locator } from '@playwright/test';
 import * as fs from 'node:fs';
@@ -12,7 +12,7 @@ import {
   createFixtures, removeFixtures, startServer, snapshotTmp, cleanTmp, TestServer, HOSTILE_PDFS, HOSTILE_MP3S, COMIC_COLORS, LONG_COMIC_COLORS,
 } from './reader-audio-fixtures';
 
-const SHOTS = '/home/folken/sharebox-screens';
+const SHOTS = 'test-results/screens/reader-audio';
 const TOKEN = 'e2e-root';
 
 interface Audit { pageErrors: string[]; csp: string[]; bad: string[]; allow: RegExp[] }

@@ -66,7 +66,8 @@ function afficher_liens(): void {
         $dlCount = (int)$link['download_count'];
         $maxDl = isset($link['max_downloads']) && $link['max_downloads'] !== null ? (int)$link['max_downloads'] : null;
         $dlDisplay = $maxDl !== null ? "{$dlCount}/{$maxDl}" : "{$dlCount}";
-        $isExhausted = $maxDl !== null && $dlCount >= $maxDl;
+        // A folder's limit only caps its ZIP (download.php): browsing and single files still work.
+        $isExhausted = $maxDl !== null && $dlCount >= $maxDl && $type !== 'folder';
         $created = date('d/m/Y', strtotime($link['created_at']));
 
         // Badge type
