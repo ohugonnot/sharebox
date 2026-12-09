@@ -312,6 +312,8 @@ if ($action !== '') {
                 $offset = (int)($_GET['offset'] ?? 0);
                 if (!file_exists($logFile)) { echo json_encode(['lines' => [], 'next_offset' => 0, 'done' => true]); break; }
                 $size = filesize($logFile);
+                // Offset past the end (start probe, or log rotated since): restart at 0.
+                if ($offset > $size) $offset = 0;
                 $lines = [];
                 if ($offset < $size) {
                     $fh = fopen($logFile, 'r');
@@ -343,7 +345,8 @@ if ($action !== '') {
                 $script = realpath(__DIR__ . '/tools/tmdb-worker.php');
                 $logFile = dirname(DB_PATH) . '/tmdb-worker.log';
                 $cmd = sprintf(
-                    'nohup /usr/bin/php %s --cron >> %s 2>&1 </dev/null & echo $!',
+                    'nohup %s %s --cron >> %s 2>&1 </dev/null & echo $!',
+                    escapeshellarg(find_php_cli()),
                     escapeshellarg($script),
                     escapeshellarg($logFile)
                 );
