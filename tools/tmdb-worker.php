@@ -21,9 +21,9 @@ if (PHP_SAPI !== 'cli') {
 require_once __DIR__ . '/../db.php';
 require_once __DIR__ . '/../functions.php';
 
-// tmdb-worker.log est alimenté par la redirection >> du lanceur (cron, web) : on le fait
-// tourner ici, au démarrage. Le shell a déjà ouvert le fichier : ce lancement écrit dans le .1.
-rotate_log_file(dirname(DB_PATH) . '/tmdb-worker.log');
+// tmdb-worker.log est alimenté par la redirection >> du lanceur (cron, web) : il tourne ici, au démarrage,
+// avant le verrou, pour qu'un lancement du cron le borne aussi pendant un long scan.
+rotate_appended_log_file(dirname(DB_PATH) . '/tmdb-worker.log');
 
 $TMDB_API_KEY = defined('TMDB_API_KEY') ? TMDB_API_KEY : '';
 if (!$TMDB_API_KEY) {

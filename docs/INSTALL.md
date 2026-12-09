@@ -577,6 +577,15 @@ This sets up:
 - HLS temp directory cleanup (every 15 min)
 - SQLite cache pruning (daily at 4 AM)
 
+### Log rotation
+
+ShareBox rotates its own logs at 5 MB and keeps 3 copies. To rotate them with logrotate instead (weekly, compressed):
+
+```bash
+sudo cp /var/www/sharebox/docs/sharebox.logrotate.example /etc/logrotate.d/sharebox
+# Edit the path and the user if your install differs from /var/www/sharebox and www-data
+```
+
 ---
 
 ## 6. Common tasks

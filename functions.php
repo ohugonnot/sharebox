@@ -596,14 +596,31 @@ function is_path_within(string|false $resolvedPath, string $basePath): bool {
 
 /**
  * Rotation d'un journal : au-delà de LOG_ROTATION_SIZE, .1 -> .2 -> .3 puis le fichier devient .1.
- * Pour les journaux écrits par une redirection shell (>>), à appeler juste avant le lancement :
- * le shell ouvre le fichier avant PHP, un renommage en cours d'exécution reste acceptable
- * (les écritures du lancement en cours vont alors dans le .1).
  */
 function rotate_log_file(string $logFile): void {
     if (@filesize($logFile) > LOG_ROTATION_SIZE) {
         for ($r = LOG_ROTATION_COUNT; $r > 1; $r--) @rename($logFile . '.' . ($r - 1), $logFile . '.' . $r);
         @rename($logFile, $logFile . '.1');
+    }
+}
+
+/**
+ * Même rotation pour un journal déjà ouvert par une redirection shell (>>) : un renommage
+ * enverrait la suite du lancement dans le .1, que l'admin ne suit pas. On copie puis on vide
+ * sur place ; en O_APPEND, le shell continue d'écrire au début du fichier vidé.
+ * Sans place pour la copie, le journal est vidé quand même : libérer le disque de share.db
+ * passe avant l'historique.
+ */
+function rotate_appended_log_file(string $logFile): void {
+    if (@filesize($logFile) > LOG_ROTATION_SIZE) {
+        $copy = $logFile . '.copy';
+        if (@copy($logFile, $copy)) {
+            for ($r = LOG_ROTATION_COUNT; $r > 1; $r--) @rename($logFile . '.' . ($r - 1), $logFile . '.' . $r);
+            @rename($copy, $logFile . '.1');
+        } else {
+            @unlink($copy);
+        }
+        @file_put_contents($logFile, '');
     }
 }
 
