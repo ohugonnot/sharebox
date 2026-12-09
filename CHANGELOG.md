@@ -41,6 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - **Unraid template.** `templates/sharebox.xml` (with `ca_profile.xml` and `templates/icon.png`) lets Unraid users add ShareBox from its template URL, with `PUID`/`PGID` 99:100 and the media folder read-only, and prepares the Community Applications listing. `tests/docker/unraid-template.sh` runs in CI: it checks the template against `docker/entrypoint.sh` and the Dockerfile, then starts the image with the template defaults, logs in, shares a file and downloads it. The files are kept out of the Docker image.
+- **NAS section in the README.** A compose file for Synology Container Manager or a Portainer stack, with `PUID`/`PGID` set to the owner of the media folder and how to read them (`ls -ln`), and how to fix an install first started without them. Without them the app runs as UID 82: a private media folder looks empty and the data folder ends up owned by UID 82. The Synology guide in `docs/INSTALL.md` gets the same settings and loses the obsolete `version:` line.
 - **Link back to a host site.** `BACK_LINK_URL` (and `BACK_LINK_LABEL`, default `Home`) adds a "← label" button to the authenticated browser (`/dl/home`). With `BACK_LINK_ON_SHARES = true` it also shows on share links (`/dl/<token>`: folder listing, video player, reader, audiobook), for installs where everyone who gets a link has an account on the host site. Unset: nothing changes.
 
 ### Fixed

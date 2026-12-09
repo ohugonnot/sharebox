@@ -320,11 +320,10 @@ Use **Container Manager** (Docker-based, available on DS920+ and newer with DSM 
 
 1. Open **Container Manager** > **Project** > **Create**
 2. Choose a project name: `sharebox`
-3. Set the path to a shared folder, e.g. `/docker/sharebox`
-4. Paste this `docker-compose.yml`:
+3. Set the path to a shared folder, e.g. `/docker/sharebox`, and create a `data` folder inside it (File Station)
+4. Paste this `docker-compose.yml`, with `PUID` and `PGID` set to the IDs of the NAS user who owns your media files. Over SSH, `id` shows yours and `ls -ln /volume1/Media` shows the owner of the files (enable SSH in **Control Panel > Terminal & SNMP**). The first admin account is usually `1026`, and the `users` group is `100`. If they differ or show `0`, use yours from `id`, as long as you can open the media folder in File Station (`0` is ignored). Without them the app runs as UID 82: a media folder closed to other users looks empty, and `data` ends up owned by a user that does not exist on the NAS.
 
 ```yaml
-version: "3.8"
 services:
   sharebox:
     image: ghcr.io/ohugonnot/sharebox:latest
@@ -334,13 +333,15 @@ services:
       - /volume1/docker/sharebox/data:/data
       - /volume1/Media:/media:ro        # your Synology media folder
     environment:
+      - PUID=1026                       # owner of your media files (never 0)
+      - PGID=100                        # their group
       - SHAREBOX_ADMIN_USER=admin
       - SHAREBOX_ADMIN_PASS=choose-a-strong-password   # optional: random if omitted
       - SHAREBOX_TMDB_API_KEY=your_key
     restart: unless-stopped
 ```
 
-The image is multi-arch (amd64 and arm64) and has a built-in healthcheck. If `SHAREBOX_ADMIN_PASS` is omitted, read the generated password in the container's logs.
+The image is multi-arch (amd64 and arm64) and has a built-in healthcheck. If `SHAREBOX_ADMIN_PASS` is omitted, read the generated password in the container's logs. It is also saved on the first start in `/volume1/docker/sharebox/data/initial-admin-password` (`sudo cat` it over SSH). Already started once without `PUID`/`PGID`? Stop the project; if it was already in use, run `sudo chown -R 1026:100 /volume1/docker/sharebox/data` (your own IDs); then add them to the YAML, Save, and **Build** again.
 
 5. Click **Build** — Container Manager pulls the image and starts the container.
 6. Access at `http://NAS-IP:8080/share`
