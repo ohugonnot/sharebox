@@ -80,17 +80,22 @@ settle_kept_site_conf() {
         cp -p "$aside" "$conf"
         rm "$aside"
         if [[ -n "$open" ]]; then
-            # Stop here: a success banner would hide that /share/ is open to everybody. A site the
-            # admin had disabled goes back to disabled, or the next reload would open it.
-            [[ -n "${SITE_WAS_DISABLED:-}" ]] && a2dissite sharebox > /dev/null 2>&1
-            err "${BOLD}$conf lets anyone reach /share/ without a password${NC}, and the web server refuses the new version. Fix it by hand from $SITE_CONF_PROPOSED, then run the installer again."
+            # Stop here: a success banner would hide that /share/ is open to everybody.
+            stop_apache_setup "${BOLD}$conf lets anyone reach /share/ without a password${NC}, and the web server refuses the new version. Fix it by hand from $SITE_CONF_PROPOSED, then run the installer again."
         fi
     fi
     warn "$conf differs from what the installer wrote: kept as it is. Compare it with $SITE_CONF_PROPOSED and merge what you need."
 }
 
+# Every stop after a2ensite goes through here: a site the admin had disabled goes back to
+# disabled, or the next valid reload would serve a file this run did not vouch for.
+stop_apache_setup() {
+    [[ -n "${SITE_WAS_DISABLED:-}" ]] && a2dissite sharebox > /dev/null 2>&1
+    err "$@"
+}
+
 # True when the Apache site file $1 grants everybody the install directory: a
-# "Require all granted" straight in its <Directory> (or in a <RequireAny> there) wins over
+# "Require all granted" straight in its <Directory> (or in a <RequireAny> or <IfModule> there) wins over
 # "Require valid-user". Read from the file and not asked to the running server: the site may
 # be disabled, or answer on HTTPS only. An nginx file never matches.
 apache_share_open() {
@@ -527,7 +532,7 @@ APACHEEOF
         && default_site_unused /etc/apache2/sites-available/000-default.conf; then
         a2dissite 000-default > /dev/null 2>&1
     fi
-    apache2ctl -t 2>/dev/null || err "Apache configuration test failed."
+    apache2ctl -t 2>/dev/null || stop_apache_setup "Apache configuration test failed."
     systemctl reload apache2
     if [[ "$(reply_by_ip /share/login.php | head -n1)" == *" 200 "* ]]; then
         warn "${BOLD}/share/login.php answers without a password${NC} on port 80: check the access rules in $APACHE_CONF."
