@@ -360,19 +360,26 @@ In DSM: **Control Panel > External Access > Router Configuration** — forward e
 
 ## 4. Unraid
 
-### Via Community Applications
+### Via the template (Community Applications listing pending)
 
-1. Open the **Apps** tab and search for `sharebox`
-2. Click **Install**, fill in:
-   - **Media path**: your Unraid share (e.g. `/mnt/user/Media`)
-   - **Data path**: `/mnt/user/appdata/sharebox`
-   - **Port**: `8080` (or any free port)
-   - **Admin user / password**
-3. Apply — the container starts automatically.
+ShareBox is not listed in the Apps tab yet. Until it is, install it from its template:
+
+1. Open the Unraid terminal (the `>_` icon at the top right) and save the template as one of your own:
+   ```bash
+   mkdir -p /boot/config/plugins/dockerMan/templates-user
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-sharebox.xml \
+     https://raw.githubusercontent.com/ohugonnot/sharebox/master/templates/sharebox.xml
+   ```
+2. Open the **Docker** tab, click **Add Container**, and pick **sharebox** in the **Template** list.
+3. Set **Media** to your Unraid share (e.g. `/mnt/user/Media`), then check **Data** (`/mnt/user/appdata/sharebox`) and **Web UI port** (`8080`, or any free port).
+4. Click **Apply**. The container starts. With a blank **Admin password**, the random one is in the container log (Docker tab, click the ShareBox icon, then **Logs**) and in `/mnt/user/appdata/sharebox/initial-admin-password` (`cat` it from the terminal). The user is `admin`, or the **Admin user** value if you changed it. The password field is read on the very first start only: change the password later in the web UI.
+5. Click the ShareBox icon and choose **WebUI** to open `http://<server>:<port>/share/`.
+
+Once ShareBox is listed in the Apps tab, you can search for `sharebox` there instead.
 
 ### Manual Docker template
 
-If the CA template isn't available yet, add the container manually:
+You can also fill the same fields by hand:
 
 | Field | Value |
 |---|---|
@@ -382,6 +389,8 @@ If the CA template isn't available yet, add the container manually:
 | Architecture | amd64 and arm64 (same tag) |
 | Volume: data | `/mnt/user/appdata/sharebox` → `/data` |
 | Volume: media | `/mnt/user/Media` → `/media` (read-only) |
+| Env: `PUID` | `99` (`nobody`, the owner of Unraid shares) |
+| Env: `PGID` | `100` (`users`) |
 | Env: `SHAREBOX_ADMIN_PASS` | a strong password (optional; random and logged once if omitted) |
 | Env: `SHAREBOX_TMDB_API_KEY` | your key |
 
