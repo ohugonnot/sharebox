@@ -728,6 +728,14 @@ if (isset($_GET['web_poster_save']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
 
     $saved = (is_dir($posterDir) || @mkdir($posterDir, 0755, true)) && @imagejpeg($dst, $filepath, 92);
     imagedestroy($dst);
+    // imagejpeg() can answer true on a truncated write (full disk): an empty file is a failure.
+    if ($saved) {
+        clearstatcache(true, $filepath);
+        if (!(@filesize($filepath) > 0)) {
+            @unlink($filepath);
+            $saved = false;
+        }
+    }
     if (!$saved) {
         poster_log('WEB_SAVE error | cannot write ' . $filepath);
         http_response_code(500);
