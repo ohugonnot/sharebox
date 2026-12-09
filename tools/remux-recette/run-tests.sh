@@ -1,6 +1,6 @@
 #!/bin/bash
 # run-tests.sh [phpunit args]  -- the repo's PHPUnit suite as www-data (never root, see CLAUDE.md), on a copy of the
-# worktree (www-data cannot enter /root) and in a private /tmp (SemaphoreTest empties /tmp/sharebox_stream_slot_*).
+# worktree (www-data cannot enter /root) and in a private /tmp (the suite keeps its own slot locks: STREAM_SLOT_DIR, tests/bootstrap.php).
 set -e
 WT=${SBR_WT:-$(realpath "$(dirname "$0")/../..")}
 RUN=${SBR_RUN_DIR:-/var/tmp/sbr/run-wt}
