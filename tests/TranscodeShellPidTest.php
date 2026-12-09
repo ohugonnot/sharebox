@@ -4,8 +4,8 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * While the hardware encoder is still silent, the handler waits in stream_select for up to
- * 60 s. If the script ends in that window (fatal error, client gone), the shutdown function
- * must already know the shell pid, or proc_close() in the shutdown function waits for ffmpeg.
+ * 60 s. If the script ends in that window, the shutdown function must already know the shell
+ * pid, or proc_close() in the shutdown function waits for ffmpeg.
  * The handler runs in a CLI process; SIGUSR1 stands for the script ending inside the wait.
  */
 class TranscodeShellPidTest extends TestCase
@@ -14,8 +14,8 @@ class TranscodeShellPidTest extends TestCase
 
     protected function setUp(): void
     {
-        if (!function_exists('pcntl_signal')) {
-            $this->markTestSkipped('pcntl missing');
+        if (!function_exists('pcntl_signal') || !extension_loaded('pdo_sqlite')) {
+            $this->markTestSkipped('pcntl or pdo_sqlite missing');
         }
         if (posix_geteuid() === 0) {
             $this->markTestSkipped('Never run as root: the handler would create root-owned slot files in /tmp');
@@ -38,7 +38,7 @@ class TranscodeShellPidTest extends TestCase
         $vars = var_export([
             'lock' => $this->work . '/uhd.lock', 'log' => $this->work . '/stream.log', 'db' => $db, 'fixture' => $fixture,
             'functions' => realpath(__DIR__ . '/../functions.php'),
-            'handler' => (getenv('SHAREBOX_SHELLPID_HANDLERS_DIR') ?: realpath(__DIR__ . '/../handlers')) . '/stream_transcode.php',
+            'handler' => realpath(__DIR__ . '/../handlers/stream_transcode.php'),
         ], true);
         file_put_contents($this->work . '/run.php', <<<PHP
         <?php

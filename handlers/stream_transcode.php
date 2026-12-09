@@ -101,7 +101,7 @@ register_shutdown_function(function() use (&$slotFp, &$uhdFp, &$shellPid, &$proc
 warmFileCache($resolvedPath);
 $proc = proc_open($cmd, [1 => ['pipe', 'w']], $pipes);
 // Known before the first wait below: the shutdown function must be able to kill ffmpeg
-// if the script ends (fatal error, client gone) while stream_select is still blocking.
+// if the script ends while stream_select is still blocking.
 $shellPid = is_resource($proc) ? (proc_get_status($proc)['pid'] ?: null) : null;
 
 // Right after proc_open a failing encoder has not exited yet: the first read decides.
