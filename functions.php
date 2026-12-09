@@ -595,16 +595,43 @@ function is_path_within(string|false $resolvedPath, string $basePath): bool {
 // ── Logging ─────────────────────────────────────────────────────────────────
 
 /**
+ * Rotation d'un journal : au-delà de LOG_ROTATION_SIZE, .1 -> .2 -> .3 puis le fichier devient .1.
+ */
+function rotate_log_file(string $logFile): void {
+    if (@filesize($logFile) > LOG_ROTATION_SIZE) {
+        for ($r = LOG_ROTATION_COUNT; $r > 1; $r--) @rename($logFile . '.' . ($r - 1), $logFile . '.' . $r);
+        @rename($logFile, $logFile . '.1');
+    }
+}
+
+/**
+ * Même rotation pour un journal déjà ouvert par une redirection shell (>>) : un renommage
+ * enverrait la suite du lancement dans le .1, que l'admin ne suit pas. On copie puis on vide
+ * sur place ; en O_APPEND, le shell continue d'écrire au début du fichier vidé.
+ * Sans place pour la copie, le journal est vidé quand même : libérer le disque de share.db
+ * passe avant l'historique.
+ */
+function rotate_appended_log_file(string $logFile): void {
+    if (@filesize($logFile) > LOG_ROTATION_SIZE) {
+        $copy = $logFile . '.copy';
+        if (@copy($logFile, $copy)) {
+            for ($r = LOG_ROTATION_COUNT; $r > 1; $r--) @rename($logFile . '.' . ($r - 1), $logFile . '.' . $r);
+            @rename($copy, $logFile . '.1');
+        } else {
+            @unlink($copy);
+        }
+        @file_put_contents($logFile, '');
+    }
+}
+
+/**
  * Retourne le chemin vers ffmpeg_errors.log et rotate si nécessaire (5 MB max, 3 fichiers).
  * À appeler juste avant chaque invocation ffmpeg pour éviter que stream.log soit pollué.
  */
 function ffmpeg_log_path(): string {
     if (!defined('STREAM_LOG') || !STREAM_LOG) return '/dev/null';
     $logFile = dirname(STREAM_LOG) . '/ffmpeg_errors.log';
-    if (@filesize($logFile) > LOG_ROTATION_SIZE) {
-        for ($r = LOG_ROTATION_COUNT; $r > 1; $r--) @rename($logFile . '.' . ($r - 1), $logFile . '.' . $r);
-        @rename($logFile, $logFile . '.1');
-    }
+    rotate_log_file($logFile);
     return $logFile;
 }
 
@@ -614,10 +641,7 @@ function ffmpeg_log_path(): string {
 function sharebox_log(string $msg, string $channel = 'stream'): void {
     if (!defined('STREAM_LOG') || !STREAM_LOG) return;
     $logFile = $channel === 'stream' ? STREAM_LOG : dirname(STREAM_LOG) . '/' . $channel . '.log';
-    if (@filesize($logFile) > LOG_ROTATION_SIZE) {
-        for ($r = LOG_ROTATION_COUNT; $r > 1; $r--) @rename($logFile . '.' . ($r - 1), $logFile . '.' . $r);
-        @rename($logFile, $logFile . '.1');
-    }
+    rotate_log_file($logFile);
     $caller = php_sapi_name() === 'cli' ? 'CLI' : ($_SERVER['REMOTE_ADDR'] ?? '-');
     $line = '[' . date('Y-m-d H:i:s') . '] [' . $caller . '] ' . $msg . "\n";
     @file_put_contents($logFile, $line, FILE_APPEND | LOCK_EX);

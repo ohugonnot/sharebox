@@ -43,6 +43,9 @@ jobs:
       - name: Media folder group
         run: SHAREBOX_IMAGE=sharebox:smoke bash tests/docker/media-group.sh
 
+      - name: TMDB scan log
+        run: SHAREBOX_IMAGE=sharebox:smoke bash tests/docker/tmdb-scan-log.sh
+
       - name: Security checks (image)
         run: SHAREBOX_IMAGE=sharebox:smoke bash tests/docker/security.sh
 
