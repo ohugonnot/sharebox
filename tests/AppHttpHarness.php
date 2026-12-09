@@ -66,8 +66,10 @@ class AppHttpHarness
         $port = (int)explode(':', stream_socket_get_name($probe, false))[1];
         fclose($probe);
 
-        $cmd = sprintf('exec env SHAREBOX_ADMIN_PASS=unused-admin-pass %s -d sys_temp_dir=%s -d session.save_path=%s -S 127.0.0.1:%d %s',
-            escapeshellarg(PHP_BINARY), escapeshellarg($this->work), escapeshellarg($this->work), $port, escapeshellarg($this->work . '/router.php'));
+        // sendmail_path swallows mail(): on a machine with a working MTA, send_email would otherwise mail friend@example.com for real.
+        $cmd = sprintf('exec env SHAREBOX_ADMIN_PASS=unused-admin-pass %s -d sys_temp_dir=%s -d session.save_path=%s -d %s -S 127.0.0.1:%d %s',
+            escapeshellarg(PHP_BINARY), escapeshellarg($this->work), escapeshellarg($this->work),
+            escapeshellarg('sendmail_path=cat >/dev/null'), $port, escapeshellarg($this->work . '/router.php'));
         $this->proc = proc_open($cmd, [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'a'], 2 => ['file', '/dev/null', 'a']], $pipes);
         $this->base = "http://127.0.0.1:$port";
 
