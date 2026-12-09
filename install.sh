@@ -37,11 +37,6 @@ write_site_conf() {
     SITE_CONF_PROPOSED="$STATE_DIR/proposed/$id"
     mkdir -p "$STATE_DIR/proposed"
     cat > "$SITE_CONF_PROPOSED"
-    # An earlier installer left its proposals next to the site file, where an include can load them.
-    if [[ "$(head -n1 "$1.new" 2>/dev/null)" == "$(head -n1 "$SITE_CONF_PROPOSED")" ]]; then
-        rm "$1.new"
-        info "Removed $1.new, left by an earlier installer: proposals now go to $STATE_DIR/proposed."
-    fi
     if [[ ! -e "$1" ]] || cmp -s "$1" "$SITE_CONF_PROPOSED" || sha256sum --status -c "$SITE_CONF_RECORD" 2>/dev/null; then
         cp "$SITE_CONF_PROPOSED" "$1"
         record_site_conf "$1"
@@ -56,18 +51,19 @@ record_site_conf() {
 }
 
 # Says what became of a kept site file $1; the rest of the arguments is the config test.
-# Older installers recorded no checksum and could leave a file the web server refuses, or one
-# that serves /share/ without a password: with such a file, the new one takes over when it
+# Older installers recorded no checksum and could leave a file that opens /share/ to
+# everybody, or one the web server refuses: with such a file, the new one takes over when it
 # passes the test.
 settle_kept_site_conf() {
-    local conf="$1" aside fault=""
+    local conf="$1" aside fault="" open=""
     shift
     [[ -n "$SITE_CONF_KEPT" ]] || return 0
     if [[ ! -e "$SITE_CONF_RECORD" ]]; then
-        if ! "$@" &>/dev/null; then
+        if apache_share_open "$conf"; then
+            open=1
+            fault="let anyone reach /share/ without a password"
+        elif ! "$@" &>/dev/null; then
             fault="failed the configuration test"
-        elif share_open_by_ip; then
-            fault="served /share/ without a password"
         fi
     fi
     if [[ -n "$fault" ]]; then
@@ -78,13 +74,39 @@ settle_kept_site_conf() {
         if "$@" &>/dev/null; then
             record_site_conf "$conf"
             SITE_CONF_KEPT=""
-            warn "$conf came from an older installer and $fault: replaced by the new version. The old file is in $aside."
+            warn "$conf came from an older installer and $fault: replaced by the new version. The old file is in $aside (merge back from it any HTTPS or custom lines you need)."
             return 0
         fi
         cp -p "$aside" "$conf"
         rm "$aside"
+        if [[ -n "$open" ]]; then
+            # Stop here: a success banner would hide that /share/ is open to everybody.
+            err "${BOLD}$conf lets anyone reach /share/ without a password${NC}, and the web server refuses the new version. Fix it by hand from $SITE_CONF_PROPOSED, then run the installer again."
+        fi
     fi
     warn "$conf differs from what the installer wrote: kept as it is. Compare it with $SITE_CONF_PROPOSED and merge what you need."
+}
+
+# True when the Apache site file $1 grants everybody the install directory: a
+# "Require all granted" straight in its <Directory> (or in a <RequireAny> there) wins over
+# "Require valid-user". Read from the file and not asked to the running server: the site may
+# be disabled, or answer on HTTPS only. An nginx file never matches.
+apache_share_open() {
+    awk -v dir="$INSTALL_DIR" '
+        { sub(/^[ \t]+/, ""); sub(/[ \t\r]+$/, ""); line = tolower($0) }
+        line ~ /^<directory[ \t]/ && !inside {
+            path = $0
+            sub(/^[^ \t]+[ \t]+"?/, "", path); sub(/\/?"?[ \t]*>$/, "", path)
+            if (path == dir) { inside = 1; next }
+        }
+        !inside { next }
+        # Sections that leave the rule to the whole directory; any other one narrows it.
+        line ~ /^<(requireany|ifmodule)[ \t>]/ && !narrowed { next }
+        line ~ /^<\// { if (narrowed) narrowed--; else if (line ~ /^<\/directory/) inside = 0; next }
+        line ~ /^</ { narrowed++; next }
+        line ~ /^require[ \t]+all[ \t]+granted$/ && !narrowed { open = 1 }
+        END { exit !open }
+    ' "$1"
 }
 
 # True when nobody uses the default site $1: it is still the file its package shipped,
@@ -116,12 +138,6 @@ share_answers_by_ip() {
         sleep 0.5
     done
     return 1
-}
-
-# True when the running web server, still on the site file as it was found, serves the login
-# page without the HTTP auth. The login page and not /share/: that one redirects when PHP runs.
-share_open_by_ip() {
-    [[ "$(reply_by_ip /share/login.php)" == "HTTP/1."?" 200"* ]]
 }
 
 reply_by_ip() {

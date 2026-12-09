@@ -352,6 +352,84 @@ for case in "share/:401" "share/config.php:401" "share/.git/config:404" "dl/abc1
     [ "$got" = "$want" ] && ok "apache installer conf, no credentials: /$path = $got" || fail "apache installer conf, no credentials: /$path returned $got, expected $want"
 done
 
+# install.sh must tell an Apache site file that opens /share/ to everybody from one that does not:
+# the Apache file of older installers did, and a rerun replaces such a file.
+sed -n '/^apache_share_open() {$/,/^}$/p' "$ROOT/install.sh" > "$RENDER_DIR/apache-share-open.sh"
+grep -q '^}$' "$RENDER_DIR/apache-share-open.sh" || fail "install.sh has no apache_share_open function"
+mkdir -p "$RENDER_DIR/sites"
+# What the installer of the last release wrote.
+cat > "$RENDER_DIR/sites/open-legacy" <<'SITE'
+Alias /share /var/www/sharebox
+
+<Directory /var/www/sharebox>
+    AllowOverride All
+    Require all granted
+
+    AuthType Basic
+    AuthUserFile /etc/sharebox.htpasswd
+    Require valid-user
+</Directory>
+SITE
+cat > "$RENDER_DIR/sites/open-edited" <<'SITE'
+<VirtualHost *:443>
+    ServerName share.example
+    <Directory "/var/www/sharebox/">
+        <IfModule mod_authz_core.c>
+            <RequireAny>
+                require  ALL granted
+                Require valid-user
+            </RequireAny>
+        </IfModule>
+    </Directory>
+</VirtualHost>
+SITE
+cat > "$RENDER_DIR/sites/closed-commented" <<'SITE'
+<Directory /var/www/sharebox>
+    # Require all granted
+    Require valid-user
+</Directory>
+SITE
+cat > "$RENDER_DIR/sites/closed-require-all" <<'SITE'
+<Directory /var/www/sharebox>
+    <RequireAll>
+        Require all granted
+        Require valid-user
+    </RequireAll>
+</Directory>
+SITE
+cat > "$RENDER_DIR/sites/closed-other-directory" <<'SITE'
+<Directory /var/www/html>
+    Require all granted
+</Directory>
+<Directory /var/www/sharebox>
+    Require valid-user
+</Directory>
+<Directory /var/www/sharebox.bak.1>
+    Require all granted
+</Directory>
+SITE
+cat > "$RENDER_DIR/sites/closed-after-directory" <<'SITE'
+<Directory /var/www/sharebox>
+    Require valid-user
+    <Files "download.php">
+        Require all granted
+    </Files>
+</Directory>
+<LocationMatch "^/public/">
+    Require all granted
+</LocationMatch>
+SITE
+cp "$RENDER_DIR/apache-installer.conf" "$RENDER_DIR/sites/closed-installer"
+cp "$RENDER_DIR/installer.conf" "$RENDER_DIR/sites/closed-nginx"
+docker cp "$RENDER_DIR/sites" "$APA:/tmp/sites"
+docker cp "$RENDER_DIR/apache-share-open.sh" "$APA:/tmp/apache-share-open.sh"
+for site in "$RENDER_DIR"/sites/*; do
+    site="${site##*/}"; want="${site%%-*}"
+    docker exec "$APA" bash -c "INSTALL_DIR=/var/www/sharebox; . /tmp/apache-share-open.sh; apache_share_open /tmp/sites/$site" \
+        && got=open || got=closed
+    [ "$got" = "$want" ] && ok "install.sh reads the Apache site file $site as $got" || fail "install.sh reads the Apache site file $site as $got, expected $want"
+done
+
 # ============================================================================
 # install.sh prompts must read the terminal (curl | bash gives it the script as stdin)
 # ============================================================================
