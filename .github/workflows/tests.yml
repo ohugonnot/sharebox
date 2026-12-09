@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg rar unrar
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg rar unrar rtorrent
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
