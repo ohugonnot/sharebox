@@ -33,8 +33,8 @@ define('MAX_ZIP_SIZE', 10 * 1024 * 1024 * 1024);
 // define('NET_MAX_MBS', 125);
 
 // rtorrent SCGI socket path. The torrents dashboard section is shown only if
-// this socket exists on disk. Comment out or set to '' to disable.
-// define('RTORRENT_SOCK', '/var/run/rtorrent/.rtorrent.sock');
+// this socket exists on disk, and then rTorrent is asked before QBITTORRENT_URL. Comment out or set to '' to disable.
+// define('RTORRENT_SOCK', '/var/run/rtorrent/<user>.sock');
 
 // TMDB API key for automatic poster fetching in grid view.
 // Get a free key at https://www.themoviedb.org/settings/api
