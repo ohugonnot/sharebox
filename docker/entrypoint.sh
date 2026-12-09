@@ -10,14 +10,12 @@ ADMIN_PASS="${SHAREBOX_ADMIN_PASS:-}"
 MAX_CONCURRENT="${SHAREBOX_STREAM_MAX_CONCURRENT:-4}"
 REMUX_ENABLED="${SHAREBOX_STREAM_REMUX_ENABLED:-false}"
 REMUX_MODE="${SHAREBOX_STREAM_REMUX_MODE:-}"
-QUOTA_TB="${SHAREBOX_BANDWIDTH_QUOTA_TB:-100}"
 
 # ── Validate numeric/boolean env ─────────────────────────────────────────────
-# These three are interpolated RAW (unquoted) into define() below, so a value
+# These two are interpolated RAW (unquoted) into define() below, so a value
 # like "1);system($_GET[x]);//" would become executable PHP. Enforce strict
 # types and fall back to safe defaults otherwise.
 case "$MAX_CONCURRENT" in ''|*[!0-9]*) echo "ShareBox: invalid SHAREBOX_STREAM_MAX_CONCURRENT='$MAX_CONCURRENT', using 4"; MAX_CONCURRENT=4 ;; esac
-case "$QUOTA_TB" in ''|*[!0-9]*) echo "ShareBox: invalid SHAREBOX_BANDWIDTH_QUOTA_TB='$QUOTA_TB', using 100"; QUOTA_TB=100 ;; esac
 case "$REMUX_ENABLED" in true|false) ;; *) echo "ShareBox: invalid SHAREBOX_STREAM_REMUX_ENABLED='$REMUX_ENABLED', using false"; REMUX_ENABLED=false ;; esac
 case "$REMUX_MODE" in ''|off|optin|on) ;; *) echo "ShareBox: invalid SHAREBOX_STREAM_REMUX_MODE='$REMUX_MODE', ignoring"; REMUX_MODE= ;; esac
 
@@ -37,7 +35,6 @@ ${REMUX_MODE:+define('STREAM_REMUX_MODE', '${REMUX_MODE}');}
 define('STREAM_LOG', '/data/stream.log');
 define('PROBE_SLOT_DIR', '/data');
 define('UHD_LOCK_PATH', '/data/stream_uhd.lock');
-define('BANDWIDTH_QUOTA_TB', ${QUOTA_TB});
 PHPEOF
 
 # ── Optional: TMDB API key for poster grid ──────────────────────────────────
