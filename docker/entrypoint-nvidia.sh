@@ -147,8 +147,15 @@ fi
 # Permet de lire les fichiers montés depuis le host (ex: /home/user/media:ro)
 MEDIA_GID=$(stat -c '%g' "$MEDIA_DIR" 2>/dev/null || echo "")
 if [ -n "$MEDIA_GID" ] && [ "$MEDIA_GID" != "0" ] && [ "$MEDIA_GID" != "33" ]; then
-    groupadd -g "$MEDIA_GID" mediagroup 2>/dev/null || true
-    usermod -aG mediagroup www-data 2>/dev/null || true
+    # The gid may already exist in the image (100 users, 1000 ubuntu): join that group.
+    MEDIA_GROUP=$(getent group "$MEDIA_GID" | cut -d: -f1)
+    if [ -z "$MEDIA_GROUP" ]; then
+        MEDIA_GROUP=mediagroup
+        groupadd -g "$MEDIA_GID" "$MEDIA_GROUP" \
+            || echo "ShareBox: cannot create a group with id $MEDIA_GID, $MEDIA_DIR may be unreadable"
+    fi
+    usermod -aG "$MEDIA_GROUP" www-data \
+        || echo "ShareBox: cannot add www-data to group $MEDIA_GROUP, $MEDIA_DIR may be unreadable"
 fi
 
 # ── Demo data (optional) ────────────────────────────────────────────────────
