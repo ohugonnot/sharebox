@@ -40,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Docs: the Apache variant is marked untested, `TRUSTED_AUTH_HEADER` wiring (inside the `auth_basic` location only), the AI scan wrapper warning (no `--dangerously-skip-permissions` as root on folder names you do not control), and short threat-model notes in `SECURITY.md`.
 
 ### Added
+- **Unraid template.** `templates/sharebox.xml` (with `ca_profile.xml` and `templates/icon.png`) lets Unraid users add ShareBox from its template URL, with `PUID`/`PGID` 99:100 and the media folder read-only, and prepares the Community Applications listing. `tests/docker/unraid-template.sh` runs in CI: it checks the template against `docker/entrypoint.sh` and the Dockerfile, then starts the image with the template defaults, logs in, shares a file and downloads it. The files are kept out of the Docker image.
 - **Link back to a host site.** `BACK_LINK_URL` (and `BACK_LINK_LABEL`, default `Home`) adds a "← label" button to the authenticated browser (`/dl/home`). With `BACK_LINK_ON_SHARES = true` it also shows on share links (`/dl/<token>`: folder listing, video player, reader, audiobook), for installs where everyone who gets a link has an account on the host site. Unset: nothing changes.
 
 ### Fixed

@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>ShareBox: share files from your media folder with public links, and stream videos in the browser. Source and support on GitHub.</Profile>
+  <Icon>https://raw.githubusercontent.com/ohugonnot/sharebox/master/templates/icon.png</Icon>
+  <WebPage>https://github.com/ohugonnot/sharebox</WebPage>
+</CommunityApplications>
