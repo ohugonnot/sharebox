@@ -136,7 +136,6 @@ Only `127.0.0.1:8080` must appear. Set `SHAREBOX_DEMO_DATA=true` explicitly; it 
 | `SHAREBOX_STREAM_MAX_CONCURRENT` | `4` | Max simultaneous ffmpeg processes |
 | `SHAREBOX_STREAM_REMUX_MODE` | *(unset = off)* | Remux for H.264 MKV: `off`, `optin` (`?remux=1`) or `on`; wins over the legacy switch below |
 | `SHAREBOX_STREAM_REMUX_ENABLED` | `false` | Legacy: `true` is the same as mode `on` |
-| `SHAREBOX_BANDWIDTH_QUOTA_TB` | `100` | Monthly bandwidth quota for dashboard |
 
 </details>
 

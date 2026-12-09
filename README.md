@@ -174,7 +174,6 @@ If `SHAREBOX_ADMIN_PASS` is omitted, a random 16-character password is printed i
 | `SHAREBOX_STREAM_MAX_CONCURRENT` | `4` | Max simultaneous ffmpeg processes |
 | `SHAREBOX_STREAM_REMUX_MODE` | *(unset = off)* | Remux mode: `off`, `optin` or `on` (see [Remux](#remux)); wins over `SHAREBOX_STREAM_REMUX_ENABLED` |
 | `SHAREBOX_STREAM_REMUX_ENABLED` | `false` | Legacy switch: `true` is the same as mode `on` |
-| `SHAREBOX_BANDWIDTH_QUOTA_TB` | `100` | Monthly bandwidth quota (TB) |
 | `SHAREBOX_TRUSTED_PROXIES` | *(unset)* | Reverse proxy IPs or CIDRs, comma-separated; `X-Forwarded-For` is believed only from them (see [Behind a reverse proxy](#behind-a-reverse-proxy)) |
 
 </details>
