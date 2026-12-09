@@ -376,7 +376,7 @@ cat > "$RENDER_DIR/sites/open-edited" <<'SITE'
     <Directory "/var/www/sharebox/">
         <IfModule mod_authz_core.c>
             <RequireAny>
-                require  ALL granted
+                require  all GRANTED
                 Require valid-user
             </RequireAny>
         </IfModule>

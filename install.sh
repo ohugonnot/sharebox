@@ -80,7 +80,9 @@ settle_kept_site_conf() {
         cp -p "$aside" "$conf"
         rm "$aside"
         if [[ -n "$open" ]]; then
-            # Stop here: a success banner would hide that /share/ is open to everybody.
+            # Stop here: a success banner would hide that /share/ is open to everybody. A site the
+            # admin had disabled goes back to disabled, or the next reload would open it.
+            [[ -n "${SITE_WAS_DISABLED:-}" ]] && a2dissite sharebox > /dev/null 2>&1
             err "${BOLD}$conf lets anyone reach /share/ without a password${NC}, and the web server refuses the new version. Fix it by hand from $SITE_CONF_PROPOSED, then run the installer again."
         fi
     fi
@@ -517,6 +519,7 @@ else
 APACHEEOF
 
     a2enmod rewrite proxy_fcgi setenvif > /dev/null 2>&1
+    [[ -e /etc/apache2/sites-enabled/sharebox.conf ]] || SITE_WAS_DISABLED=1
     a2ensite sharebox > /dev/null 2>&1
     settle_kept_site_conf "$APACHE_CONF" apache2ctl -t
     # The stock default site is the first virtual host on port 80 and would answer instead.
@@ -526,7 +529,9 @@ APACHEEOF
     fi
     apache2ctl -t 2>/dev/null || err "Apache configuration test failed."
     systemctl reload apache2
-    if ! share_answers_by_ip; then
+    if [[ "$(reply_by_ip /share/login.php | head -n1)" == *" 200 "* ]]; then
+        warn "${BOLD}/share/login.php answers without a password${NC} on port 80: check the access rules in $APACHE_CONF."
+    elif ! share_answers_by_ip; then
         warn "A request for /share/ by IP address on port 80 does not get the ShareBox password prompt. When another site answers there, set ServerName in $APACHE_CONF to the name ShareBox must answer on."
     fi
     ok "Apache configured and reloaded"
