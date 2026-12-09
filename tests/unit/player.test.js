@@ -250,6 +250,21 @@ test('pickKeyframe: no next keyframe (end of file) stays on prev; unknown answer
 const H264 = { videoCodec: 'h264', pixFmt: 'yuv420p', profile: 'High', videoDelay: 0.08, bitrate: 5000, colorTransfer: 'bt709' };
 const opts = { maxKbps: 12000, burnSub: -1, filter: 'none' };
 
+test('remuxRefusal: says why, empty when the remux can carry the file', () => {
+  const why = (patch, o) => PlayerSeek.remuxRefusal(Object.assign({}, H264, patch), Object.assign({}, opts, o));
+  assert.equal(why({}), '');
+  assert.equal(why({ bitrate: 12797 }), 'débit trop élevé (12,8 Mb/s, plafond 12,0 Mb/s)');
+  assert.equal(why({ bitrate: 12797 }, { maxKbps: 0 }), '', 'ceiling 0 = none');
+  assert.equal(why({ videoCodec: 'hevc' }), 'vidéo non H.264');
+  assert.equal(why({ colorTransfer: 'smpte2084' }), 'vidéo HDR');
+  assert.equal(why({}, { burnSub: 0 }), 'sous-titres incrustés');
+  assert.equal(why({}, { hls: true }), 'lecture HLS (iPhone, iPad)');
+  assert.equal(why({ audio: [{ codec: 'aac' }] }), 'calage image/son inconnu', 'audio start unknown');
+  assert.equal(why({ videoStart: 0.5, audio: [{ start: 0 }] }), 'image en retard sur le son');
+  assert.equal(why({ videoStart: 0.08, audio: [{ start: 0 }] }), '');
+  assert.equal(PlayerSeek.remuxRefusal(null, opts), 'vidéo non H.264');
+});
+
 test('remuxEligible: H.264 8-bit 4:2:0 under the ceiling, nothing burnt in', () => {
   assert.equal(PlayerSeek.remuxEligible(H264, opts), true);
   assert.equal(PlayerSeek.remuxEligible(Object.assign({}, H264, { pixFmt: 'yuvj420p' }), opts), true);

@@ -81,18 +81,43 @@ function streamSlotPath(int $i): string {
 }
 
 /**
+ * Open a slot lock file, or false when it cannot be opened (logged once per slot and request).
+ * A file of the same name owned by another user in a sticky /tmp (fs.protected_regular) is refused by the
+ * kernel even when its mode allows writing: the slot is skipped instead of a fatal flock(false).
+ * @return resource|false
+ */
+function openStreamSlot(int $i) {
+    static $logged = [];
+    $path = streamSlotPath($i);
+    $fp = @fopen($path, 'c');
+    if ($fp === false && !isset($logged[$path])) {
+        $logged[$path] = true;
+        error_log('sharebox: stream slot lock unusable (owner or permissions): ' . $path);
+    }
+    return $fp;
+}
+
+/**
  * Acquire a stream slot using flock — limits concurrent ffmpeg processes.
  * Tries non-blocking first, falls back to blocking wait on slot 1.
  * @return array{resource, bool} [file pointer, true if had to wait]
  */
 function acquireStreamSlot(): array {
     $max = defined('STREAM_MAX_CONCURRENT') ? STREAM_MAX_CONCURRENT : 3;
+    $usable = 0;
     for ($i = 1; $i <= $max; $i++) {
-        $fp = fopen(streamSlotPath($i), 'w');
+        $fp = openStreamSlot($i);
+        if ($fp === false) continue;
+        $usable++;
         if (flock($fp, LOCK_EX | LOCK_NB)) {
             return [$fp, false];
         }
         fclose($fp);
+    }
+    // No slot file can be opened (e.g. left behind by another user in a sticky /tmp): waiting cannot help.
+    if ($usable === 0) {
+        http_response_code(503);
+        exit;
     }
     // Tous les slots occupés — polling round-robin avec détection déconnexion
     // ignore_user_abort(false) permet à connection_aborted() de fonctionner
@@ -101,7 +126,8 @@ function acquireStreamSlot(): array {
     $deadline = microtime(true) + STREAM_SLOT_TIMEOUT;
     while (microtime(true) < $deadline) {
         for ($i = 1; $i <= $max; $i++) {
-            $fp = fopen(streamSlotPath($i), 'w');
+            $fp = openStreamSlot($i);
+            if ($fp === false) continue;
             if (flock($fp, LOCK_EX | LOCK_NB)) return [$fp, true];
             fclose($fp);
         }
