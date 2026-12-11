@@ -619,18 +619,28 @@ function is_path_within(string|false $resolvedPath, string $basePath): bool {
 }
 
 /**
+ * find(1) arguments that leave out what is_sensitive_path() refuses by name, so that `head -N` after
+ * find keeps room for real results (a watch folder full of .torrent files used to fill the whole page).
+ * is_sensitive_path() stays the authority on what is served.
+ */
+const SENSITIVE_FIND_EXCLUDES = "! -iname '*.torrent' ! -iname '*.torrent.*' ! -iname '*.libtorrent_resume'"
+    . " ! -iname '*.rtorrent' ! -iname '*.fastresume' ! -name '.rtorrent.rc'";
+
+/**
  * Paths never served, whatever the link or the account:
- * - torrent metadata (.torrent, rtorrent session files) wherever it sits: it carries each member's
- *   private-tracker passkey (session folders, watch folders, files dropped next to the data);
+ * - torrent metadata wherever it sits: .torrent and its client renames (.torrent.added, .torrent.loaded…),
+ *   rtorrent/libtorrent session files, qBittorrent .fastresume. It carries each member's private-tracker
+ *   passkey (session folders, watch folders, files dropped next to the data);
  * - dot folders whose name holds "session" (.session, .rtorrent.session…) and any .rtorrent.rc;
  * - HIDDEN_DIRS, at any depth below BASE_PATH (same rule as the listings);
- * - dot entries at the top of each first-level folder (.ssh, .config…): on a seedbox BASE_PATH
- *   holds one folder per user and these are the users' dotfiles. Deeper dot folders (a release
- *   named ".hack//SIGN") stay served.
+ * - dot entries directly in BASE_PATH and at the top of each first-level folder (.ssh, .config…):
+ *   on a seedbox BASE_PATH holds one folder per user and these are the users' dotfiles. Deeper dot
+ *   folders (a release named ".hack//SIGN") stay served.
  */
 function is_sensitive_path(string|false $resolvedPath): bool {
     if ($resolvedPath === false) return false;
-    if (preg_match('#\.(torrent|libtorrent_resume|rtorrent)$#i', $resolvedPath)) return true;
+    if (preg_match('#\.torrent(\.[^/]*)?$#i', $resolvedPath)) return true;
+    if (preg_match('#\.(libtorrent_resume|rtorrent|fastresume)$#i', $resolvedPath)) return true;
     if (preg_match('#/\.rtorrent\.rc$#', $resolvedPath)) return true;
     if (preg_match('#/\.[^/]*session[^/]*(/|$)#i', $resolvedPath)) return true;
     $base = rtrim((string)(realpath(BASE_PATH) ?: BASE_PATH), '/');
@@ -640,6 +650,7 @@ function is_sensitive_path(string|false $resolvedPath): bool {
     foreach ($segments as $segment) {
         if (in_array($segment, $hidden, true)) return true;
     }
+    if ($segments[0] !== '' && $segments[0][0] === '.') return true;
     return isset($segments[1]) && $segments[1] !== '' && $segments[1][0] === '.';
 }
 

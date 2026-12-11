@@ -2320,8 +2320,8 @@ function afficher_search_results(string $basePath, string $token, string $shareN
     $searchRoot = rtrim($basePath, '/');
 
     // -prune skips dot entries below the root without testing the root itself (a link may sit on a deep dot folder).
-    $cmdDirs  = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 -name '.*' -prune -o -type d $iname -print 2>/dev/null | head -80";
-    $cmdFiles = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 -name '.*' -prune -o ! -type d $iname ! -name '*.meta' -print 2>/dev/null | head -50";
+    $cmdDirs  = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 -name '.*' -prune -o -type d $iname " . SENSITIVE_FIND_EXCLUDES . " -print 2>/dev/null | head -80";
+    $cmdFiles = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 -name '.*' -prune -o ! -type d $iname ! -name '*.meta' " . SENSITIVE_FIND_EXCLUDES . " -print 2>/dev/null | head -50";
 
     // HIDDEN_DIRS entries carry no leading dot, so find(1) does not skip them: drop them here.
     $visible   = fn(string $p): bool => !is_sensitive_path($p) && !is_sensitive_path(realpath($p));
