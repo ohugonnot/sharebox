@@ -619,20 +619,28 @@ function is_path_within(string|false $resolvedPath, string $basePath): bool {
 }
 
 /**
- * Paths never served, whatever the link or the account: rtorrent session folders
- * (their .torrent files carry each member's private-tracker passkey), hidden entries
- * at the top of a home (.rtorrent.rc, .ssh, .config…) and the HIDDEN_DIRS folders.
- * Deeper dot-folders (a release named ".hack//SIGN") stay served.
+ * Paths never served, whatever the link or the account:
+ * - torrent metadata (.torrent, rtorrent session files) wherever it sits: it carries each member's
+ *   private-tracker passkey (session folders, watch folders, files dropped next to the data);
+ * - dot folders whose name holds "session" (.session, .rtorrent.session…) and any .rtorrent.rc;
+ * - HIDDEN_DIRS, at any depth below BASE_PATH (same rule as the listings);
+ * - dot entries at the top of each first-level folder (.ssh, .config…): on a seedbox BASE_PATH
+ *   holds one folder per user and these are the users' dotfiles. Deeper dot folders (a release
+ *   named ".hack//SIGN") stay served.
  */
 function is_sensitive_path(string|false $resolvedPath): bool {
     if ($resolvedPath === false) return false;
-    if (preg_match('#/\.session(/|$)#', $resolvedPath)) return true;
+    if (preg_match('#\.(torrent|libtorrent_resume|rtorrent)$#i', $resolvedPath)) return true;
+    if (preg_match('#/\.rtorrent\.rc$#', $resolvedPath)) return true;
+    if (preg_match('#/\.[^/]*session[^/]*(/|$)#i', $resolvedPath)) return true;
     $base = rtrim((string)(realpath(BASE_PATH) ?: BASE_PATH), '/');
-    if (preg_match('#^' . preg_quote($base, '#') . '/([^/]+)(?:/([^/]+))?#', $resolvedPath, $m)) {
-        if (in_array($m[1], defined('HIDDEN_DIRS') ? HIDDEN_DIRS : [], true)) return true;
-        if (isset($m[2]) && $m[2][0] === '.') return true;
+    if (!str_starts_with($resolvedPath, $base . '/')) return false;
+    $segments = explode('/', substr($resolvedPath, strlen($base) + 1));
+    $hidden = defined('HIDDEN_DIRS') ? HIDDEN_DIRS : [];
+    foreach ($segments as $segment) {
+        if (in_array($segment, $hidden, true)) return true;
     }
-    return false;
+    return isset($segments[1]) && $segments[1] !== '' && $segments[1][0] === '.';
 }
 
 // ── Logging ─────────────────────────────────────────────────────────────────

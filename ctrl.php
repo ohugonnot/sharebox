@@ -112,6 +112,7 @@ try {
                 if ($item[0] === '.') continue;
 
                 $itemPath = $fullPath . '/' . $item;
+                if (is_sensitive_path($itemPath)) continue; // .torrent files, HIDDEN_DIRS: a listed entry would answer 403
                 $isDir = is_dir($itemPath);
 
                 $entries[] = [
@@ -155,7 +156,7 @@ try {
 
             // A public link on the whole media root would publish every user's files to anonymous
             // visitors. Only an admin may share it; boxing users in their own folder is the job of
-            // the 'private' flag (user_browse_base). Security audit 2026-12-11, H2.
+            // the 'private' flag (user_browse_base).
             $shareBaseReal = rtrim((string)(realpath(BASE_PATH) ?: BASE_PATH), '/');
             if (($_SESSION['sharebox_role'] ?? '') !== 'admin' && $fullPath === $shareBaseReal) {
                 http_response_code(403);
@@ -526,8 +527,8 @@ try {
             ));
 
             $cmd = 'timeout 10 find ' . escapeshellarg(rtrim($searchBase, '/'))
-                 . ' -mindepth 1 -maxdepth 8 ' . $inameArgs
-                 . " ! -name '.*' ! -path '*/.*' 2>/dev/null | head -150";
+                 . " -mindepth 1 -maxdepth 8 -name '.*' -prune -o " . $inameArgs
+                 . ' -print 2>/dev/null | head -150';
             $output = shell_exec($cmd) ?? '';
 
             $results = [];

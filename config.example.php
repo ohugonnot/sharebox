@@ -72,6 +72,9 @@ define('MAX_ZIP_SIZE', 10 * 1024 * 1024 * 1024);
 // Also on share links (/dl/<token>), when everyone who gets a link has an account on the host site:
 // define('BACK_LINK_ON_SHARES', true);
 
+// Folders hidden from every listing and never served, at any depth below BASE_PATH (names, not paths).
+// define('HIDDEN_DIRS', ['_h5ai', 'private-app']);
+
 // ── Seedbox ──────────────────────────────────────────────────────────────────
 // Seedbox mode (qBittorrent link, system accounts, password wrapper) turns on by itself when
 // /usr/local/bin/seedbox-adduser exists. Set this to force it on (tests, or a host where the scripts

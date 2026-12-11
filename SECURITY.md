@@ -14,7 +14,7 @@ Only the current `master` branch is supported.
 ## Threat model notes
 
 - Run ShareBox behind your own HTTPS reverse proxy. Admin sessions and share passwords travel in clear text otherwise.
-- The admin is trusted: an admin can create links to any path under `BASE_PATH` and run the TMDB/AI scan. Regular users and link holders are not.
+- The admin is trusted: an admin can create links to any path under `BASE_PATH` (except torrent metadata, users' dotfiles and `HIDDEN_DIRS`, never served to anyone) and run the TMDB/AI scan. Regular users and link holders are not.
 - Docker: the client address used for login and share-password lockouts is the connecting peer. Set `SHAREBOX_TRUSTED_PROXIES` to your proxy address, and only then is `X-Forwarded-For` believed.
 - Optional AI scan wrapper: folder and file names come from shares, uploads and torrents, so they can carry prompt-injection instructions. With `--dangerously-skip-permissions` every such instruction runs as the account that launches the scan, whatever that account is (not only root). Do not let the web server launch it unattended (no sudo rule for `www-data`). Run `/tmdb-scan` by hand in an interactive Claude Code session, where each command is shown before it runs, or in a throw-away account that has no sudo, no SSH key, no write access outside a scratch folder and no secrets in reach.
 - Seedbox mode: `scripts/sudoers-sharebox` lets `www-data` run four fixed scripts as root (`seedbox-adduser`, `seedbox-deluser`, `sharebox-setpass`, and `sharebox-rtorrent`, which only restarts, stops or queries `rtorrent@<user>.service` for a validated user name) and no `systemctl` entry. Re-deploy it, and install `sharebox-setpass` and `sharebox-rtorrent`, after upgrading (see the changelog).

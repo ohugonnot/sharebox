@@ -140,6 +140,119 @@ class AccessControlHttpTest extends TestCase
         $this->assertSame(0, (int)self::$app->db()->query("SELECT COUNT(*) FROM links")->fetchColumn());
     }
 
+    /** Builds bob's seedbox-like tree: torrents in several places, dotfiles, a deep dot folder that must stay served. */
+    private function seedboxTree(): string
+    {
+        $media = self::$app->work . '/media';
+        foreach (['bob/secret/.session', 'bob/downloads/watch', 'bob/storage/.rtorrent.session', 'bob/rel/.hack-SIGN', 'bob/media/deep-hidden'] as $d) {
+            mkdir("$media/$d", 0755, true);
+        }
+        file_put_contents("$media/bob/secret/.session/x.torrent", 'd8:announce0:e');
+        file_put_contents("$media/bob/downloads/watch/w.torrent", 'd8:announce0:e');
+        file_put_contents("$media/bob/downloads/loose.TORRENT", 'd8:announce0:e');
+        file_put_contents("$media/bob/storage/.rtorrent.session/s.libtorrent_resume", 'x');
+        file_put_contents("$media/bob/storage/.rtorrent.rc", 'x');
+        file_put_contents("$media/bob/.rtorrent.rc", 'x');
+        file_put_contents("$media/bob/secret/ok.txt", 'ok');
+        file_put_contents("$media/bob/rel/.hack-SIGN/ep1.txt", 'ep1');
+        file_put_contents("$media/bob/media/deep-hidden/h.txt", 'h');
+        self::$app->setConfig("define('HIDDEN_DIRS', ['deep-hidden']);");
+        return $media;
+    }
+
+    /** A public link on bob's folder, created by the admin (who may share anything). */
+    private function bobLink(): string
+    {
+        $this->assertSame(200, $this->create('boss', 'bob')['code']);
+        return (string)self::$app->db()->query("SELECT token FROM links WHERE path LIKE '%/bob'")->fetchColumn();
+    }
+
+    public function testTorrentFilesAreRefusedWhereverTheySit(): void
+    {
+        $this->seedboxTree();
+        [$cookie] = $this->session('bob');
+        foreach (['bob/downloads/watch/w.torrent', 'bob/downloads/loose.TORRENT', 'bob/storage/.rtorrent.session',
+                  'bob/storage/.rtorrent.rc', 'bob/media/deep-hidden', 'bob/media/deep-hidden/h.txt'] as $path) {
+            $browse = self::$app->request('GET', '/ctrl.php?cmd=browse&path=' . rawurlencode($path), ['Cookie' => $cookie]);
+            $this->assertSame(403, $browse['code'], "browse $path");
+            $this->assertSame(403, $this->create('bob', $path)['code'], "create $path");
+        }
+        $listing = self::$app->request('GET', '/ctrl.php?cmd=browse&path=' . rawurlencode('bob/downloads'), ['Cookie' => $cookie]);
+        $names = array_column(json_decode($listing['body'], true)['entries'] ?? [], 'name');
+        $this->assertSame(['watch'], $names, 'the browse listing hides .torrent files');
+    }
+
+    public function testDeepDotFolderStaysServedAndSearchable(): void
+    {
+        $this->seedboxTree();
+        [$cookie] = $this->session('bob');
+        $browse = self::$app->request('GET', '/ctrl.php?cmd=browse&path=' . rawurlencode('bob/rel/.hack-SIGN'), ['Cookie' => $cookie]);
+        $this->assertSame(200, $browse['code'], $browse['body']);
+        $this->assertSame(200, $this->create('bob', 'bob/rel/.hack-SIGN')['code']);
+
+        // A link that sits on a dot folder: the search below its root must still find files.
+        $token = (string)self::$app->db()->query("SELECT token FROM links WHERE path LIKE '%/.hack-SIGN'")->fetchColumn();
+        $search = self::$app->request('GET', "/dl/$token?q=ep1");
+        $this->assertSame(200, $search['code']);
+        $this->assertStringContainsString('ep1.txt', $search['body']);
+    }
+
+    public function testPublicLinkRefusesSensitivePathsButServesTheRest(): void
+    {
+        $this->seedboxTree();
+        $token = $this->bobLink();
+        foreach (['secret/.session/x.torrent', '.rtorrent.rc', 'downloads/watch/w.torrent', 'media/deep-hidden/h.txt'] as $p) {
+            $this->assertSame(403, self::$app->request('GET', "/dl/$token?p=" . rawurlencode($p))['code'], "?p=$p");
+        }
+        $ok = self::$app->request('GET', "/dl/$token?p=" . rawurlencode('rel/.hack-SIGN/ep1.txt'));
+        $this->assertSame(200, $ok['code']);
+        $this->assertSame('ep1', $ok['body']);
+    }
+
+    public function testPublicZipLeavesSensitiveEntriesOut(): void
+    {
+        $this->seedboxTree();
+        $token = $this->bobLink();
+        $r = self::$app->request('GET', "/dl/$token?zip=1");
+        $this->assertSame(200, $r['code']);
+        $zipFile = tempnam(sys_get_temp_dir(), 'acl-zip');
+        file_put_contents($zipFile, $r['body']);
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($zipFile) === true, 'a readable ZIP');
+        $names = [];
+        for ($i = 0; $i < $zip->numFiles; $i++) $names[] = $zip->getNameIndex($i);
+        $zip->close();
+        unlink($zipFile);
+        $flat = implode("\n", $names);
+        $this->assertStringContainsString('secret/ok.txt', $flat);
+        $this->assertStringContainsString('.hack-SIGN/ep1.txt', $flat);
+        foreach (['.torrent', 'TORRENT', '.rtorrent', 'deep-hidden', '.session'] as $leak) {
+            $this->assertStringNotContainsString($leak, $flat, "ZIP must not carry $leak");
+        }
+    }
+
+    public function testPublicSearchHidesTorrentsAndHiddenDirs(): void
+    {
+        $this->seedboxTree();
+        $token = $this->bobLink();
+        $torrents = self::$app->request('GET', "/dl/$token?q=torrent");
+        $this->assertSame(200, $torrents['code']);
+        $this->assertStringNotContainsString('w.torrent', $torrents['body']);
+        $this->assertStringNotContainsString('loose.TORRENT', $torrents['body']);
+        $hidden = self::$app->request('GET', "/dl/$token?q=h.txt");
+        $this->assertStringNotContainsString('deep-hidden', $hidden['body']);
+    }
+
+    public function testMarkWatchedRefusesASensitiveFile(): void
+    {
+        $media = $this->seedboxTree();
+        [$cookie, $csrf] = $this->session('bob');
+        $refused = self::$app->postJson('/ctrl.php?cmd=mark_watched', ['csrf_token' => $csrf, 'path' => "$media/bob/downloads/watch/w.torrent"], $cookie);
+        $this->assertSame(404, $refused['code'], $refused['body']);
+        $allowed = self::$app->postJson('/ctrl.php?cmd=mark_watched', ['csrf_token' => $csrf, 'path' => "$media/bob/secret/ok.txt"], $cookie);
+        $this->assertSame(200, $allowed['code'], $allowed['body']);
+    }
+
     /** @return array<string,array{0:string}> */
     public static function dotDotPaths(): array
     {

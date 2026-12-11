@@ -619,6 +619,7 @@ function afficher_listing(string $dirPath, string $basePath, string $token, stri
         if ($item === '.' || $item === '..' || $item[0] === '.') continue;
         if (in_array($item, $hiddenDirs, true)) continue;
         $fullItem = $dirPath . '/' . $item;
+        if (is_sensitive_path($fullItem)) continue; // .torrent files: a listed entry would answer 403
         if (is_dir($fullItem)) {
             $folders[] = ['name' => $item, 'has_video' => dir_has_video($fullItem)];
         } elseif (!str_ends_with($item, '.meta')) { // rtorrent leftovers
@@ -2318,8 +2319,9 @@ function afficher_search_results(string $basePath, string $token, string $shareN
     $iname = implode(' ', array_map(fn($w) => '-iname ' . escapeshellarg("*{$w}*"), $words));
     $searchRoot = rtrim($basePath, '/');
 
-    $cmdDirs  = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 -type d $iname ! -name '.*' ! -path '*/.*' 2>/dev/null | head -80";
-    $cmdFiles = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 ! -type d $iname ! -name '.*' ! -path '*/.*' ! -name '*.meta' 2>/dev/null | head -50";
+    // -prune skips dot entries below the root without testing the root itself (a link may sit on a deep dot folder).
+    $cmdDirs  = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 -name '.*' -prune -o -type d $iname -print 2>/dev/null | head -80";
+    $cmdFiles = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 -name '.*' -prune -o ! -type d $iname ! -name '*.meta' -print 2>/dev/null | head -50";
 
     // HIDDEN_DIRS entries carry no leading dot, so find(1) does not skip them: drop them here.
     $visible   = fn(string $p): bool => !is_sensitive_path($p) && !is_sensitive_path(realpath($p));
