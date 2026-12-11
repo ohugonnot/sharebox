@@ -2324,7 +2324,7 @@ function afficher_search_results(string $basePath, string $token, string $shareN
     $cmdDirs  = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 $prune -type d $iname " . SENSITIVE_FIND_EXCLUDES . " -print 2>/dev/null | head -80";
     $cmdFiles = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 $prune ! -type d $iname ! -name '*.meta' " . SENSITIVE_FIND_EXCLUDES . " -print 2>/dev/null | head -50";
 
-    // HIDDEN_DIRS entries carry no leading dot, so find(1) does not skip them: drop them here.
+    // find prunes dot entries and HIDDEN_DIRS by name; is_sensitive_path() stays the authority (links to hidden targets, every other rule).
     $visible   = fn(string $p): bool => !is_sensitive_path($p) && !is_sensitive_path(realpath($p));
     $dirLines  = array_filter(array_filter(array_map('trim', explode("\n", shell_exec($cmdDirs)  ?? ''))), $visible);
     $fileLines = array_filter(array_filter(array_map('trim', explode("\n", shell_exec($cmdFiles) ?? ''))), $visible);

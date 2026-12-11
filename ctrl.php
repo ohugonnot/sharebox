@@ -536,7 +536,7 @@ try {
             foreach (explode("\n", $output) as $line) {
                 $line = trim($line);
                 if ($line === '') continue;
-                // HIDDEN_DIRS entries carry no leading dot, so find(1) does not skip them: drop them here.
+                // find prunes dot entries and HIDDEN_DIRS by name; is_sensitive_path() stays the authority (links to hidden targets, every other rule).
                 if (is_sensitive_path($line) || is_sensitive_path(realpath($line))) continue;
                 $isDir   = is_dir($line);
                 $relPath = substr($line, $baseLen);

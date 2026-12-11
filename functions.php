@@ -635,7 +635,8 @@ const SENSITIVE_FIND_EXCLUDES = "! -iname '*.torrent' ! -iname '*.torrent.*' ! -
 function sensitive_find_prune(): string {
     $names = ["'.*'"];
     foreach (defined('HIDDEN_DIRS') ? HIDDEN_DIRS : [] as $hidden) {
-        if (is_string($hidden) && $hidden !== '') $names[] = escapeshellarg(addcslashes($hidden, '*?[\\'));
+        // A bare ( or ) would break busybox find's expression; is_sensitive_path() still drops such a folder.
+        if (is_string($hidden) && $hidden !== '' && $hidden !== '(' && $hidden !== ')') $names[] = escapeshellarg(addcslashes($hidden, '*?[\\'));
     }
     return '\\( -name ' . implode(' -o -name ', $names) . ' \\) -prune -o';
 }

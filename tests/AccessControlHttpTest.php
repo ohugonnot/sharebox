@@ -258,8 +258,9 @@ class AccessControlHttpTest extends TestCase
     /**
      * Crowds bob's tree with entries the searches must leave out (torrent files in watch folders, files
      * in HIDDEN_DIRS folders), named like the one real result. Crowded folders are created both before
-     * and after the real one, so that whatever order find(1) reads them in (newest first on tmpfs,
-     * creation or hash order elsewhere) it walks a crowded folder before reaching the real result.
+     * and after the real one, so that with the tmpfs order the harness uses (/dev/shm: newest first) or
+     * creation order, find(1) walks a crowded folder before the real result. Hash-ordered file systems
+     * (ext4) may not: SensitiveFindTest checks the find clauses themselves, whatever the order.
      */
     private function crowdedTree(string $media, int $n): void
     {
