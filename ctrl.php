@@ -52,7 +52,7 @@ function resolve_user_path(string $relPath): ?string {
     if (preg_match('#(^|/)\.\.(/|$)#', $relPath) || str_contains($relPath, "\0")) return null;
     clearstatcache(true); // the realpath cache would keep the pre-swap target of a folder swapped for a symlink
     $fullPath = realpath(user_browse_base() . $relPath);
-    return is_path_within($fullPath, user_browse_base()) ? $fullPath : null;
+    return is_path_within($fullPath, user_browse_base()) && !is_sensitive_path($fullPath) ? $fullPath : null;
 }
 
 /**
@@ -150,6 +150,16 @@ try {
             if ($fullPath === null) {
                 http_response_code(403);
                 echo json_encode(['error' => 'Chemin interdit']);
+                exit;
+            }
+
+            // A public link on the whole media root would publish every user's files to anonymous
+            // visitors. Only an admin may share it; boxing users in their own folder is the job of
+            // the 'private' flag (user_browse_base). Security audit 2026-12-11, H2.
+            $shareBaseReal = rtrim((string)(realpath(BASE_PATH) ?: BASE_PATH), '/');
+            if (($_SESSION['sharebox_role'] ?? '') !== 'admin' && $fullPath === $shareBaseReal) {
+                http_response_code(403);
+                echo json_encode(['error' => 'Impossible de partager la racine entière : choisis un dossier ou un fichier']);
                 exit;
             }
 
@@ -404,7 +414,7 @@ try {
             }
             clearstatcache(true); // same realpath cache as resolve_user_path()
             $realPath = str_contains($path, "\0") ? false : realpath($path); // realpath() throws on a NUL byte
-            if (!$realPath || !is_path_within($realPath, user_browse_base())) {
+            if (!$realPath || !is_path_within($realPath, user_browse_base()) || is_sensitive_path($realPath)) {
                 http_response_code(404);
                 echo json_encode(['error' => 'file not found']);
                 break;
@@ -517,7 +527,7 @@ try {
 
             $cmd = 'timeout 10 find ' . escapeshellarg(rtrim($searchBase, '/'))
                  . ' -mindepth 1 -maxdepth 8 ' . $inameArgs
-                 . " ! -name '.*' 2>/dev/null | head -150";
+                 . " ! -name '.*' ! -path '*/.*' 2>/dev/null | head -150";
             $output = shell_exec($cmd) ?? '';
 
             $results = [];
@@ -525,6 +535,8 @@ try {
             foreach (explode("\n", $output) as $line) {
                 $line = trim($line);
                 if ($line === '') continue;
+                // HIDDEN_DIRS entries carry no leading dot, so find(1) does not skip them: drop them here.
+                if (is_sensitive_path($line) || is_sensitive_path(realpath($line))) continue;
                 $isDir   = is_dir($line);
                 $relPath = substr($line, $baseLen);
                 $results[] = [

@@ -101,6 +101,45 @@ class AccessControlHttpTest extends TestCase
         $this->assertSame(200, $r['code'], $r['body']);
     }
 
+    public function testNonAdminCannotShareTheWholeMediaRoot(): void
+    {
+        foreach (['', '.', './'] as $path) {
+            $r = $this->create('bob', $path);
+            $this->assertSame(403, $r['code'], "path '$path': " . $r['body']);
+        }
+        $this->assertSame(0, (int)self::$app->db()->query("SELECT COUNT(*) FROM links")->fetchColumn());
+    }
+
+    public function testAdminMayShareTheWholeMediaRoot(): void
+    {
+        $r = $this->create('boss', '');
+
+        $this->assertSame(200, $r['code'], $r['body']);
+    }
+
+    /** rtorrent session folders hold .torrent files with private-tracker passkeys. */
+    public function testSessionFoldersAndHiddenEntriesAreNeverServed(): void
+    {
+        $media = self::$app->work . '/media';
+        mkdir("$media/bob/secret/.session", 0755, true);
+        file_put_contents("$media/bob/secret/.session/x.torrent", 'd8:announce0:e');
+        file_put_contents("$media/bob/.rtorrent.rc", 'x');
+        mkdir("$media/hidden-app/sub", 0755, true);
+        self::$app->setConfig("define('HIDDEN_DIRS', ['hidden-app']);");
+
+        [$cookie] = $this->session('bob');
+        foreach (['bob/secret/.session', 'bob/.rtorrent.rc', 'hidden-app/sub'] as $path) {
+            $browse = self::$app->request('GET', '/ctrl.php?cmd=browse&path=' . rawurlencode($path), ['Cookie' => $cookie]);
+            $this->assertSame(403, $browse['code'], "browse $path: " . $browse['body']);
+            $this->assertSame(403, $this->create('bob', $path)['code'], "create $path");
+        }
+
+        $search = self::$app->request('GET', '/ctrl.php?cmd=search&q=sub', ['Cookie' => $cookie]);
+        $this->assertSame(200, $search['code'], $search['body']);
+        $this->assertSame([], json_decode($search['body'], true)['results']);
+        $this->assertSame(0, (int)self::$app->db()->query("SELECT COUNT(*) FROM links")->fetchColumn());
+    }
+
     /** @return array<string,array{0:string}> */
     public static function dotDotPaths(): array
     {

@@ -6,6 +6,12 @@ RewriteEngine On
 RewriteRule ^data/ - [F,L]
 
 # ---------------------------------------------------------
+# Block development files: dotfiles (.git, .env, worktrees), tooling, tests,
+# docs and build manifests. Only the app's PHP entry points and assets are public.
+# ---------------------------------------------------------
+RewriteRule ^(\.|tools/|cron/|docker|Dockerfile|handlers/|views/|templates/|scripts/|tests/|test-results/|bench/|vendor/|node_modules/|docs/|composer\.|package|phpunit|phpstan|playwright|eslint|install\.sh|nginx\.conf|ca_profile\.xml|.*\.(md|yml|yaml|neon|sh|lock|dist|example)$) - [F,L]
+
+# ---------------------------------------------------------
 # Block access to config files
 # ---------------------------------------------------------
 RewriteRule ^config\.php$ - [F,L]

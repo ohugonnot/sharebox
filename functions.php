@@ -536,7 +536,7 @@ function zip_file_list(string $dir, string $shareRoot, int $maxFiles, int $maxSi
         foreach (scandir($current) ?: [] as $name) {
             if ($name === '.' || $name === '..' || str_ends_with($name, '.meta') || strpbrk($name, "\r\n") !== false) continue;
             $path = $current . '/' . $name;
-            if (!is_path_within(realpath($path), $shareRoot)) continue;
+            if (!is_path_within(realpath($path), $shareRoot) || is_sensitive_path(realpath($path))) continue;
             if (is_dir($path)) {
                 $realSub = realpath($path);
                 if (!isset($seenDirs[$realSub])) $files[] = substr($path, strlen($parent) + 1) . '/'; // keeps an empty folder
@@ -614,6 +614,23 @@ function is_path_within(string|false $resolvedPath, string $basePath): bool {
         if ($resolvedPath === $nvme || str_starts_with($resolvedPath, $nvme . '/')) {
             return true;
         }
+    }
+    return false;
+}
+
+/**
+ * Paths never served, whatever the link or the account: rtorrent session folders
+ * (their .torrent files carry each member's private-tracker passkey), hidden entries
+ * at the top of a home (.rtorrent.rc, .ssh, .config…) and the HIDDEN_DIRS folders.
+ * Deeper dot-folders (a release named ".hack//SIGN") stay served.
+ */
+function is_sensitive_path(string|false $resolvedPath): bool {
+    if ($resolvedPath === false) return false;
+    if (preg_match('#/\.session(/|$)#', $resolvedPath)) return true;
+    $base = rtrim((string)(realpath(BASE_PATH) ?: BASE_PATH), '/');
+    if (preg_match('#^' . preg_quote($base, '#') . '/([^/]+)(?:/([^/]+))?#', $resolvedPath, $m)) {
+        if (in_array($m[1], defined('HIDDEN_DIRS') ? HIDDEN_DIRS : [], true)) return true;
+        if (isset($m[2]) && $m[2][0] === '.') return true;
     }
     return false;
 }
