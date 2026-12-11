@@ -227,7 +227,7 @@ class AccessControlHttpTest extends TestCase
         // The public listing hides what it would refuse.
         $listing = self::$app->request('GET', "/dl/$token?p=downloads");
         $this->assertSame(200, $listing['code']);
-        $this->assertStringContainsString('watch', $listing['body']);
+        $this->assertStringContainsString('p=' . rawurlencode('downloads/watch'), $listing['body'], 'the watch folder is listed');
         foreach (['loose.TORRENT', 'x.fastresume', 'x.libtorrent_resume', 'y.rtorrent'] as $hidden) {
             $this->assertStringNotContainsString($hidden, $listing['body'], "listing shows $hidden");
         }
@@ -256,14 +256,24 @@ class AccessControlHttpTest extends TestCase
     }
 
     /**
-     * Fills bob's watch folder with torrents named like a real result, as rtorrent leaves them. The real
-     * result sits in bob/secret, the oldest folder: on tmpfs (the harness works in /dev/shm) find lists
-     * the newest entries first, so it walks the crowded watch folder before reaching it.
+     * Crowds bob's tree with entries the searches must leave out (torrent files in watch folders, files
+     * in HIDDEN_DIRS folders), named like the one real result. Crowded folders are created both before
+     * and after the real one, so that whatever order find(1) reads them in (newest first on tmpfs,
+     * creation or hash order elsewhere) it walks a crowded folder before reaching the real result.
      */
-    private function crowdedWatch(string $media, int $n): void
+    private function crowdedTree(string $media, int $n): void
     {
-        file_put_contents("$media/bob/secret/Show.S01E001.mkv", 'v');
-        for ($k = 1; $k <= $n; $k++) file_put_contents(sprintf('%s/bob/downloads/watch/Show.S01E%03d.torrent', $media, $k), 'd8:announce0:e');
+        $fill = function (string $dir, string $ext) use ($media, $n): void {
+            mkdir("$media/bob/$dir", 0755, true);
+            for ($k = 1; $k <= $n; $k++) file_put_contents(sprintf('%s/bob/%s/Show.S01E%03d.%s', $media, $dir, $k, $ext), 'x');
+        };
+        $fill('a-watch', 'torrent');
+        $fill('media/deep-hidden/a', 'mkv');
+        mkdir("$media/bob/real", 0755, true);
+        file_put_contents("$media/bob/real/Show.S01E001.mkv", 'v');
+        $fill('z-watch', 'torrent');
+        $fill('z-hidden', 'mkv');
+        self::$app->setConfig("define('HIDDEN_DIRS', ['deep-hidden', 'z-hidden']);");
     }
 
     public function testPublicSearchHidesTorrentsAndHiddenDirs(): void
@@ -283,9 +293,9 @@ class AccessControlHttpTest extends TestCase
         $this->assertStringNotContainsString('.hidden-dir', self::$app->request('GET', "/dl/$token?q=needle")['body'], 'dot folders below the root are pruned (files and folders)');
         $this->assertStringNotContainsString('p=lnk', self::$app->request('GET', "/dl/$token?q=lnk")['body'], 'a link to a hidden folder is refused');
 
-        $this->crowdedWatch($media, 60);   // more than the 50 file results the page keeps
+        $this->crowdedTree($media, 60);    // more than the 50 file results the page keeps, per crowded folder
         $crowded = self::$app->request('GET', "/dl/$token?q=Show");
-        $this->assertStringContainsString('Show.S01E001.mkv', $crowded['body'], 'torrents must not push real results off the page');
+        $this->assertStringContainsString('p=' . rawurlencode('real/Show.S01E001.mkv'), $crowded['body'], 'torrents and hidden folders must not push real results off the page');
     }
 
     public function testAccountSearchHidesTorrentsHiddenDirsAndLinks(): void
@@ -304,8 +314,8 @@ class AccessControlHttpTest extends TestCase
         $this->assertSame([], $search('needle'), 'dot folders below the root are pruned');
         $this->assertSame([], $search('lnk'), 'a link to a hidden folder is refused');
 
-        $this->crowdedWatch($media, 160);  // more than the 150 results the account search keeps
-        $this->assertContains('bob/secret/Show.S01E001.mkv', $search('Show'), 'torrents must not push real results off');
+        $this->crowdedTree($media, 160);   // more than the 150 results the account search keeps, per crowded folder
+        $this->assertSame(['bob/real/Show.S01E001.mkv'], $search('Show'), 'torrents and hidden folders must not push real results off');
     }
 
     public function testMarkWatchedRefusesASensitiveFile(): void

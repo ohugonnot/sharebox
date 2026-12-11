@@ -627,6 +627,20 @@ const SENSITIVE_FIND_EXCLUDES = "! -iname '*.torrent' ! -iname '*.torrent.*' ! -
     . " ! -iname '*.rtorrent' ! -iname '*.fastresume' ! -name '.rtorrent.rc'";
 
 /**
+ * find(1) clause that prunes dot entries and HIDDEN_DIRS folders: neither their names nor their
+ * content show up, and they do not fill `head` before is_sensitive_path() drops them (a hidden app
+ * folder can hold a hundred thousand files). `-name` takes a glob, so glob characters in a
+ * HIDDEN_DIRS name are escaped to match it literally, like is_sensitive_path() does.
+ */
+function sensitive_find_prune(): string {
+    $names = ["'.*'"];
+    foreach (defined('HIDDEN_DIRS') ? HIDDEN_DIRS : [] as $hidden) {
+        if (is_string($hidden) && $hidden !== '') $names[] = escapeshellarg(addcslashes($hidden, '*?[\\'));
+    }
+    return '\\( -name ' . implode(' -o -name ', $names) . ' \\) -prune -o';
+}
+
+/**
  * Paths never served, whatever the link or the account:
  * - torrent metadata wherever it sits: .torrent and its client renames (.torrent.added, .torrent.loaded…),
  *   rtorrent/libtorrent session files, qBittorrent .fastresume. It carries each member's private-tracker
