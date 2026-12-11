@@ -527,7 +527,7 @@ try {
             ));
 
             $cmd = 'timeout 10 find ' . escapeshellarg(rtrim($searchBase, '/'))
-                 . " -mindepth 1 -maxdepth 8 -name '.*' -prune -o " . $inameArgs
+                 . " -mindepth 1 -maxdepth 8 -name '.*' -prune -o " . $inameArgs . ' ' . SENSITIVE_FIND_EXCLUDES
                  . ' -print 2>/dev/null | head -150';
             $output = shell_exec($cmd) ?? '';
 

@@ -144,7 +144,8 @@ class AccessControlHttpTest extends TestCase
     private function seedboxTree(): string
     {
         $media = self::$app->work . '/media';
-        foreach (['bob/secret/.session', 'bob/downloads/watch', 'bob/storage/.rtorrent.session', 'bob/rel/.hack-SIGN', 'bob/media/deep-hidden'] as $d) {
+        foreach (['bob/secret/.session', 'bob/downloads/watch', 'bob/storage/.rtorrent.session', 'bob/storage/.SESSION', 'bob/rel/.hack-SIGN',
+                  'bob/rel/.hidden-dir/needledir', 'bob/media/deep-hidden', 'bob/.ssh', '.cache'] as $d) {
             mkdir("$media/$d", 0755, true);
         }
         file_put_contents("$media/bob/secret/.session/x.torrent", 'd8:announce0:e');
@@ -156,6 +157,17 @@ class AccessControlHttpTest extends TestCase
         file_put_contents("$media/bob/secret/ok.txt", 'ok');
         file_put_contents("$media/bob/rel/.hack-SIGN/ep1.txt", 'ep1');
         file_put_contents("$media/bob/media/deep-hidden/h.txt", 'h');
+        file_put_contents("$media/bob/media/h2.txt", 'h2');                               // visible twin of h.txt
+        file_put_contents("$media/bob/downloads/watch/w2.torrent.added", 'd8:announce0:e');  // Transmission rename
+        file_put_contents("$media/bob/downloads/x.fastresume", 'x');                     // qBittorrent
+        file_put_contents("$media/bob/downloads/x.libtorrent_resume", 'x');
+        file_put_contents("$media/bob/downloads/y.rtorrent", 'x');
+        file_put_contents("$media/bob/storage/.SESSION/z", 'x');
+        file_put_contents("$media/bob/.ssh/id_rsa", 'key');
+        file_put_contents("$media/bob/.bash_history", 'x');
+        file_put_contents("$media/bob/rel/.hidden-dir/needle.txt", 'n');
+        file_put_contents("$media/.cache/c.txt", 'c');                                  // dot entry directly in BASE_PATH
+        symlink("$media/bob/media/deep-hidden", "$media/bob/lnk");                     // harmless name, hidden target
         self::$app->setConfig("define('HIDDEN_DIRS', ['deep-hidden']);");
         return $media;
     }
@@ -172,7 +184,10 @@ class AccessControlHttpTest extends TestCase
         $this->seedboxTree();
         [$cookie] = $this->session('bob');
         foreach (['bob/downloads/watch/w.torrent', 'bob/downloads/loose.TORRENT', 'bob/storage/.rtorrent.session',
-                  'bob/storage/.rtorrent.rc', 'bob/media/deep-hidden', 'bob/media/deep-hidden/h.txt'] as $path) {
+                  'bob/storage/.rtorrent.rc', 'bob/media/deep-hidden', 'bob/media/deep-hidden/h.txt',
+                  'bob/downloads/watch/w2.torrent.added', 'bob/downloads/x.fastresume', 'bob/downloads/x.libtorrent_resume',
+                  'bob/downloads/y.rtorrent', 'bob/storage/.SESSION', 'bob/.ssh/id_rsa', 'bob/.bash_history', 'bob/lnk',
+                  '.cache', '.cache/c.txt'] as $path) {
             $browse = self::$app->request('GET', '/ctrl.php?cmd=browse&path=' . rawurlencode($path), ['Cookie' => $cookie]);
             $this->assertSame(403, $browse['code'], "browse $path");
             $this->assertSame(403, $this->create('bob', $path)['code'], "create $path");
@@ -201,12 +216,21 @@ class AccessControlHttpTest extends TestCase
     {
         $this->seedboxTree();
         $token = $this->bobLink();
-        foreach (['secret/.session/x.torrent', '.rtorrent.rc', 'downloads/watch/w.torrent', 'media/deep-hidden/h.txt'] as $p) {
+        foreach (['secret/.session/x.torrent', '.rtorrent.rc', 'downloads/watch/w.torrent', 'media/deep-hidden/h.txt',
+                  '.ssh/id_rsa', 'downloads/watch/w2.torrent.added', 'downloads/x.fastresume', 'lnk/h.txt'] as $p) {
             $this->assertSame(403, self::$app->request('GET', "/dl/$token?p=" . rawurlencode($p))['code'], "?p=$p");
         }
         $ok = self::$app->request('GET', "/dl/$token?p=" . rawurlencode('rel/.hack-SIGN/ep1.txt'));
         $this->assertSame(200, $ok['code']);
         $this->assertSame('ep1', $ok['body']);
+
+        // The public listing hides what it would refuse.
+        $listing = self::$app->request('GET', "/dl/$token?p=downloads");
+        $this->assertSame(200, $listing['code']);
+        $this->assertStringContainsString('watch', $listing['body']);
+        foreach (['loose.TORRENT', 'x.fastresume', 'x.libtorrent_resume', 'y.rtorrent'] as $hidden) {
+            $this->assertStringNotContainsString($hidden, $listing['body'], "listing shows $hidden");
+        }
     }
 
     public function testPublicZipLeavesSensitiveEntriesOut(): void
@@ -226,21 +250,62 @@ class AccessControlHttpTest extends TestCase
         $flat = implode("\n", $names);
         $this->assertStringContainsString('secret/ok.txt', $flat);
         $this->assertStringContainsString('.hack-SIGN/ep1.txt', $flat);
-        foreach (['.torrent', 'TORRENT', '.rtorrent', 'deep-hidden', '.session'] as $leak) {
+        foreach (['.torrent', 'TORRENT', '.rtorrent', 'deep-hidden', '.session', '.SESSION', '.ssh', '.bash_history', 'fastresume', 'libtorrent', 'lnk/'] as $leak) {
             $this->assertStringNotContainsString($leak, $flat, "ZIP must not carry $leak");
         }
     }
 
+    /**
+     * Fills bob's watch folder with torrents named like a real result, as rtorrent leaves them. The real
+     * result sits in bob/secret, the oldest folder: on tmpfs (the harness works in /dev/shm) find lists
+     * the newest entries first, so it walks the crowded watch folder before reaching it.
+     */
+    private function crowdedWatch(string $media, int $n): void
+    {
+        file_put_contents("$media/bob/secret/Show.S01E001.mkv", 'v');
+        for ($k = 1; $k <= $n; $k++) file_put_contents(sprintf('%s/bob/downloads/watch/Show.S01E%03d.torrent', $media, $k), 'd8:announce0:e');
+    }
+
     public function testPublicSearchHidesTorrentsAndHiddenDirs(): void
     {
-        $this->seedboxTree();
+        $media = $this->seedboxTree();
         $token = $this->bobLink();
         $torrents = self::$app->request('GET', "/dl/$token?q=torrent");
         $this->assertSame(200, $torrents['code']);
         $this->assertStringNotContainsString('w.torrent', $torrents['body']);
         $this->assertStringNotContainsString('loose.TORRENT', $torrents['body']);
-        $hidden = self::$app->request('GET', "/dl/$token?q=h.txt");
+        $this->assertStringNotContainsString('w2.torrent.added', $torrents['body']);
+        $hidden = self::$app->request('GET', "/dl/$token?q=h");
+        $this->assertSame(200, $hidden['code']);
+        $this->assertStringContainsString('h2.txt', $hidden['body'], 'a visible match is still found');
         $this->assertStringNotContainsString('deep-hidden', $hidden['body']);
+        // The page echoes the query in its title: check the result entries, not the word.
+        $this->assertStringNotContainsString('.hidden-dir', self::$app->request('GET', "/dl/$token?q=needle")['body'], 'dot folders below the root are pruned (files and folders)');
+        $this->assertStringNotContainsString('p=lnk', self::$app->request('GET', "/dl/$token?q=lnk")['body'], 'a link to a hidden folder is refused');
+
+        $this->crowdedWatch($media, 60);   // more than the 50 file results the page keeps
+        $crowded = self::$app->request('GET', "/dl/$token?q=Show");
+        $this->assertStringContainsString('Show.S01E001.mkv', $crowded['body'], 'torrents must not push real results off the page');
+    }
+
+    public function testAccountSearchHidesTorrentsHiddenDirsAndLinks(): void
+    {
+        $media = $this->seedboxTree();
+        [$cookie] = $this->session('bob');
+        $search = function (string $q) use ($cookie): array {
+            $r = self::$app->request('GET', '/ctrl.php?cmd=search&q=' . rawurlencode($q), ['Cookie' => $cookie]);
+            $this->assertSame(200, $r['code'], $r['body']);
+            return array_column(json_decode($r['body'], true)['results'], 'path');
+        };
+        $this->assertSame([], array_values(array_filter($search('torrent'), fn($p) => stripos($p, 'torrent') !== false)));
+        $h = $search('h');
+        $this->assertContains('bob/media/h2.txt', $h);
+        $this->assertSame([], array_values(array_filter($h, fn($p) => str_contains($p, 'deep-hidden'))));
+        $this->assertSame([], $search('needle'), 'dot folders below the root are pruned');
+        $this->assertSame([], $search('lnk'), 'a link to a hidden folder is refused');
+
+        $this->crowdedWatch($media, 160);  // more than the 150 results the account search keeps
+        $this->assertContains('bob/secret/Show.S01E001.mkv', $search('Show'), 'torrents must not push real results off');
     }
 
     public function testMarkWatchedRefusesASensitiveFile(): void
