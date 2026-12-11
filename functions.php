@@ -536,7 +536,7 @@ function zip_file_list(string $dir, string $shareRoot, int $maxFiles, int $maxSi
         foreach (scandir($current) ?: [] as $name) {
             if ($name === '.' || $name === '..' || str_ends_with($name, '.meta') || strpbrk($name, "\r\n") !== false) continue;
             $path = $current . '/' . $name;
-            if (!is_path_within(realpath($path), $shareRoot)) continue;
+            if (!is_path_within(realpath($path), $shareRoot) || is_sensitive_path(realpath($path))) continue;
             if (is_dir($path)) {
                 $realSub = realpath($path);
                 if (!isset($seenDirs[$realSub])) $files[] = substr($path, strlen($parent) + 1) . '/'; // keeps an empty folder
@@ -616,6 +616,57 @@ function is_path_within(string|false $resolvedPath, string $basePath): bool {
         }
     }
     return false;
+}
+
+/**
+ * find(1) arguments that leave out what is_sensitive_path() refuses by name, so that `head -N` after
+ * find keeps room for real results (a watch folder full of .torrent files used to fill the whole page).
+ * is_sensitive_path() stays the authority on what is served.
+ */
+const SENSITIVE_FIND_EXCLUDES = "! -iname '*.torrent' ! -iname '*.torrent.*' ! -iname '*.libtorrent_resume'"
+    . " ! -iname '*.rtorrent' ! -iname '*.fastresume' ! -name '.rtorrent.rc'";
+
+/**
+ * find(1) clause that prunes dot entries and HIDDEN_DIRS folders: neither their names nor their
+ * content show up, and they do not fill `head` before is_sensitive_path() drops them (a hidden app
+ * folder can hold a hundred thousand files). `-name` takes a glob, so glob characters in a
+ * HIDDEN_DIRS name are escaped to match it literally, like is_sensitive_path() does.
+ */
+function sensitive_find_prune(): string {
+    $names = ["'.*'"];
+    foreach (defined('HIDDEN_DIRS') ? HIDDEN_DIRS : [] as $hidden) {
+        // A bare ( or ) would break busybox find's expression; is_sensitive_path() still drops such a folder.
+        if (is_string($hidden) && $hidden !== '' && $hidden !== '(' && $hidden !== ')') $names[] = escapeshellarg(addcslashes($hidden, '*?[\\'));
+    }
+    return '\\( -name ' . implode(' -o -name ', $names) . ' \\) -prune -o';
+}
+
+/**
+ * Paths never served, whatever the link or the account:
+ * - torrent metadata wherever it sits: .torrent and its client renames (.torrent.added, .torrent.loaded…),
+ *   rtorrent/libtorrent session files, qBittorrent .fastresume. It carries each member's private-tracker
+ *   passkey (session folders, watch folders, files dropped next to the data);
+ * - dot folders whose name holds "session" (.session, .rtorrent.session…) and any .rtorrent.rc;
+ * - HIDDEN_DIRS, at any depth below BASE_PATH (same rule as the listings);
+ * - dot entries directly in BASE_PATH and at the top of each first-level folder (.ssh, .config…):
+ *   on a seedbox BASE_PATH holds one folder per user and these are the users' dotfiles. Deeper dot
+ *   folders (a release named ".hack//SIGN") stay served.
+ */
+function is_sensitive_path(string|false $resolvedPath): bool {
+    if ($resolvedPath === false) return false;
+    if (preg_match('#\.torrent(\.[^/]*)?$#i', $resolvedPath)) return true;
+    if (preg_match('#\.(libtorrent_resume|rtorrent|fastresume)$#i', $resolvedPath)) return true;
+    if (preg_match('#/\.rtorrent\.rc$#', $resolvedPath)) return true;
+    if (preg_match('#/\.[^/]*session[^/]*(/|$)#i', $resolvedPath)) return true;
+    $base = rtrim((string)(realpath(BASE_PATH) ?: BASE_PATH), '/');
+    if (!str_starts_with($resolvedPath, $base . '/')) return false;
+    $segments = explode('/', substr($resolvedPath, strlen($base) + 1));
+    $hidden = defined('HIDDEN_DIRS') ? HIDDEN_DIRS : [];
+    foreach ($segments as $segment) {
+        if (in_array($segment, $hidden, true)) return true;
+    }
+    if ($segments[0] !== '' && $segments[0][0] === '.') return true;
+    return isset($segments[1]) && $segments[1] !== '' && $segments[1][0] === '.';
 }
 
 // ── Logging ─────────────────────────────────────────────────────────────────

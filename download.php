@@ -196,6 +196,12 @@ if (!is_path_within($resolvedPath, $basePath)) {
     afficher_erreur('Accès interdit', 'Ce chemin n\'est pas autorisé.', lien_retour($token, $subPath, false));
     exit;
 }
+if (is_sensitive_path($resolvedPath)) {
+    stream_log('ACCESS 403 | token=' . $token . ' | sensitive path: ' . ($subPath ?: '(root)'));
+    http_response_code(403);
+    afficher_erreur('Accès interdit', 'Ce chemin n\'est pas autorisé.', lien_retour($token, '', false));
+    exit;
+}
 
 // Liseuse et lecteur audio : fichiers en inline (liste blanche) et pages dédiées.
 // A file link with a download limit stays a plain counted download: the reader's Range requests would get 410.
@@ -613,6 +619,7 @@ function afficher_listing(string $dirPath, string $basePath, string $token, stri
         if ($item === '.' || $item === '..' || $item[0] === '.') continue;
         if (in_array($item, $hiddenDirs, true)) continue;
         $fullItem = $dirPath . '/' . $item;
+        if (is_sensitive_path($fullItem)) continue; // .torrent files: a listed entry would answer 403
         if (is_dir($fullItem)) {
             $folders[] = ['name' => $item, 'has_video' => dir_has_video($fullItem)];
         } elseif (!str_ends_with($item, '.meta')) { // rtorrent leftovers
@@ -2312,11 +2319,15 @@ function afficher_search_results(string $basePath, string $token, string $shareN
     $iname = implode(' ', array_map(fn($w) => '-iname ' . escapeshellarg("*{$w}*"), $words));
     $searchRoot = rtrim($basePath, '/');
 
-    $cmdDirs  = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 -type d $iname ! -name '.*' 2>/dev/null | head -80";
-    $cmdFiles = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 ! -type d $iname ! -name '.*' ! -name '*.meta' 2>/dev/null | head -50";
+    // -prune skips dot entries and HIDDEN_DIRS below the root without testing the root itself (a link may sit on a deep dot folder).
+    $prune    = sensitive_find_prune();
+    $cmdDirs  = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 $prune -type d $iname " . SENSITIVE_FIND_EXCLUDES . " -print 2>/dev/null | head -80";
+    $cmdFiles = "timeout 10 find " . escapeshellarg($searchRoot) . " -mindepth 1 -maxdepth 8 $prune ! -type d $iname ! -name '*.meta' " . SENSITIVE_FIND_EXCLUDES . " -print 2>/dev/null | head -50";
 
-    $dirLines  = array_filter(array_map('trim', explode("\n", shell_exec($cmdDirs)  ?? '')));
-    $fileLines = array_filter(array_map('trim', explode("\n", shell_exec($cmdFiles) ?? '')));
+    // find prunes dot entries and HIDDEN_DIRS by name; is_sensitive_path() stays the authority (links to hidden targets, every other rule).
+    $visible   = fn(string $p): bool => !is_sensitive_path($p) && !is_sensitive_path(realpath($p));
+    $dirLines  = array_filter(array_filter(array_map('trim', explode("\n", shell_exec($cmdDirs)  ?? ''))), $visible);
+    $fileLines = array_filter(array_filter(array_map('trim', explode("\n", shell_exec($cmdFiles) ?? ''))), $visible);
 
     // Posters en batch depuis la DB
     $db = get_db();
