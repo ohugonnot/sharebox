@@ -46,6 +46,8 @@ define('MAX_ZIP_SIZE', 10 * 1024 * 1024 * 1024);
 // define('FFMPEG_PRESET', 'veryfast');    // ultrafast|superfast|veryfast|faster|fast|medium|slow
 // define('FFMPEG_CRF', 22);              // 18-28 (lower = better quality, more CPU)
 // define('FFMPEG_THREADS', 4);           // half your core count recommended
+// define('FFMPEG_DECODE_THREADS', 4);    // decoder threads for sources up to 1080p (UHD/HDR stay unbounded)
+// define('FFMPEG_FILTER_THREADS', 2);    // filter threads (scale) for sources up to 1080p
 // define('FFMPEG_HDR_THREADS', 6);       // tonemapping needs more threads
 // define('FFMPEG_TUNE', '');             // '' or 'film'
 // define('FFMPEG_BFRAMES', 0);           // 0 = x264 defaults, 2-3 for quality

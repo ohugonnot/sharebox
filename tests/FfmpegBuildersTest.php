@@ -94,6 +94,16 @@ class FfmpegBuildersTest extends TestCase
         $this->assertStringNotContainsString('-hwaccel', $a);
     }
 
+    public function testThreadCapsBoundDecoderAndFiltersExceptForHeavySources(): void
+    {
+        $a = buildFfmpegInputArgs('/m/a.mkv', ' -ss 120', 'none', ffmpegThreadCaps(false));
+        $this->assertMatchesRegularExpression('/ -threads ' . FFMPEG_DECODE_THREADS . ' .* -i /', $a, 'an input option: it must sit before -i');
+        $this->assertStringContainsString(' -filter_threads ' . FFMPEG_FILTER_THREADS, $a);
+        $this->assertStringContainsString(' -filter_complex_threads ' . FFMPEG_FILTER_THREADS, $a);
+        $this->assertSame('', ffmpegThreadCaps(true), 'UHD/HDR keep every core: 4K HDR needs ~4.5 of them for real time');
+        $this->assertStringNotContainsString(' -threads ', buildFfmpegInputArgs('/m/a.mkv'), 'remux copies the video, nothing to cap');
+    }
+
     public function testInputArgsVaapiAddsHwaccelFlags(): void
     {
         $a = buildFfmpegInputArgs('/x.mkv', '', 'vaapi');

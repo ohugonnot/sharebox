@@ -145,9 +145,10 @@ if ($mime && str_starts_with($mime, 'video/')) {
 
         warmFileCache($resolvedPath);
 
-        $buildHlsCmd = function(string $enc) use ($resolvedPath, $seekArgBefore, $burnSub, $filterMode, $quality, $audioTrack, $hlsDir, $m3u8, $logFile): string {
+        $threadCaps = ffmpegThreadCaps($uhdFp !== null || $filterMode === 'hdr');
+        $buildHlsCmd = function(string $enc) use ($resolvedPath, $seekArgBefore, $burnSub, $filterMode, $quality, $audioTrack, $hlsDir, $m3u8, $logFile, $threadCaps): string {
             $fc = buildFilterGraph($quality, $audioTrack, $burnSub, $filterMode, $enc);
-            return buildFfmpegInputArgs($resolvedPath, $seekArgBefore, $enc)
+            return buildFfmpegInputArgs($resolvedPath, $seekArgBefore, $enc, $threadCaps)
                 . ' -filter_complex ' . $fc . ' -map "[v]" -map "[a]" -dn'
                 . buildFfmpegCodecArgs(96, $filterMode === 'hdr', true, $enc)
                 . ' -f hls -hls_time 4 -hls_list_size 0 -hls_playlist_type event'

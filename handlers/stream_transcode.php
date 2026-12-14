@@ -67,17 +67,18 @@ $logLabel = $burnSub >= 0 ? 'TRANSCODE+SUB' : 'TRANSCODE';
 stream_log($logLabel . ' start | quality=' . $quality . 'p filter=' . $filterMode . ' audio=' . $audioTrack . ($burnSub >= 0 ? ' burnSub=' . $burnSub : '') . ' start=' . $startSec . ' hw=' . $hwEncoder . ' | ' . basename($resolvedPath));
 $hasAudio = hasAudioTrack($db, $resolvedPath);
 
-$buildTranscodeCmd = function(string $enc) use ($resolvedPath, $seekArgBefore, $hasAudio, $quality, $audioTrack, $burnSub, $filterMode, $logFile): string {
+$threadCaps = ffmpegThreadCaps($uhdFp !== null || $filterMode === 'hdr');
+$buildTranscodeCmd = function(string $enc) use ($resolvedPath, $seekArgBefore, $hasAudio, $quality, $audioTrack, $burnSub, $filterMode, $logFile, $threadCaps): string {
     if ($hasAudio) {
         $fc = buildFilterGraph($quality, $audioTrack, $burnSub, $filterMode, $enc);
-        return buildFfmpegInputArgs($resolvedPath, $seekArgBefore, $enc)
+        return buildFfmpegInputArgs($resolvedPath, $seekArgBefore, $enc, $threadCaps)
             . ' -filter_complex ' . $fc . ' -map "[v]" -map "[a]" -dn'
             . buildFfmpegCodecArgs(250, $filterMode === 'hdr', false, $enc) . buildFmp4MuxerArgs()
             . ' -f mp4 -y pipe:1 -loglevel error 2>>' . escapeshellarg($logFile);
     }
     // Fichier sans piste audio — video-only transcode (toujours software)
     $scaleFilter = 'scale=-2:\'min(' . $quality . ',ih)\':flags=lanczos,format=yuv420p';
-    return buildFfmpegInputArgs($resolvedPath, $seekArgBefore)
+    return buildFfmpegInputArgs($resolvedPath, $seekArgBefore, 'none', $threadCaps)
         . ' -vf ' . escapeshellarg($scaleFilter) . ' -an -dn'
         . ' -c:v libx264 -preset ' . FFMPEG_PRESET . ' -crf ' . FFMPEG_CRF . ' -threads ' . FFMPEG_THREADS
         . buildFmp4MuxerArgs()

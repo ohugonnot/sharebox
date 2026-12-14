@@ -35,6 +35,12 @@ defined('FFMPEG_CRF')              || define('FFMPEG_CRF', 22);              // 
 defined('FFMPEG_PRESET')           || define('FFMPEG_PRESET', 'veryfast');    // x264 preset live streaming sur 8 cores
 defined('FFMPEG_PRESET_HLS')       || define('FFMPEG_PRESET_HLS', 'slow');   // x264 preset HLS (async, pré-généré en arrière-plan)
 defined('FFMPEG_THREADS')          || define('FFMPEG_THREADS', 4);           // 50% des 8 cores, laisse marge pour rtorrent/flood/jellyfin
+// Décodeur et filtres : sans limite, ffmpeg prend un thread par cœur pour chacun et un seul flux
+// court en avance sur toute la machine (AV1 1080p → 720p : ~9 cœurs sur 12, surtout le scale lanczos,
+// 14/12/2026). Plafonnés : le même flux tient ~3x le temps réel (~1,5 cœur requis en régime).
+// Pas appliqué aux sources UHD/HDR : un 4K HDR demande ~4,5 cœurs pour le temps réel, sans marge.
+defined('FFMPEG_DECODE_THREADS')   || define('FFMPEG_DECODE_THREADS', 4);
+defined('FFMPEG_FILTER_THREADS')   || define('FFMPEG_FILTER_THREADS', 2);
 defined('FFMPEG_AUDIO_BITRATE')    || define('FFMPEG_AUDIO_BITRATE', '192k'); // AAC audio bitrate
 defined('FFMPEG_AUDIO_CHANNELS')   || define('FFMPEG_AUDIO_CHANNELS', 2);    // stereo downmix
 defined('FFMPEG_GOP_SIZE_DEFAULT') || define('FFMPEG_GOP_SIZE_DEFAULT', 50);  // keyframe interval transcode (2s@25fps, seek-friendly)
@@ -1441,6 +1447,17 @@ function buildFfmpegInputArgs(string $filePath, string $seekBefore = '', string 
     // ionice -n 0 : un stream actif prend le disque devant les rtorrent (prio 4) ; pas de
     // stream = pas de ffmpeg, les torrents gardent 100%. Le frein global, c'est adaptive-qos.
     return 'timeout 14400 ionice -c 2 -n 0 nice -n 5 ffmpeg -nostdin' . $seekBefore . $hwFlags . $inputOpts . ffmpeg_input_guard() . ' -fflags +genpts+discardcorrupt -i ' . escapeshellarg($filePath);
+}
+
+/**
+ * Plafonds de threads décodeur + filtres, à passer en $inputOpts de buildFfmpegInputArgs().
+ * Vide pour une source lourde (UHD ou tonemapping HDR) : elle a besoin de toute la machine.
+ */
+function ffmpegThreadCaps(bool $heavySource): string {
+    if ($heavySource) return '';
+    return ' -threads ' . (int)FFMPEG_DECODE_THREADS
+        . ' -filter_threads ' . (int)FFMPEG_FILTER_THREADS
+        . ' -filter_complex_threads ' . (int)FFMPEG_FILTER_THREADS;
 }
 
 /**
