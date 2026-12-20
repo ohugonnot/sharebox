@@ -350,7 +350,13 @@ function get_stream_mime(string $ext): ?string {
         'mp4', 'm4v', 'mov' => 'video/mp4',
         'webm' => 'video/webm',
         'mkv' => 'video/x-matroska',
-        'avi' => 'video/x-msvideo',
+        'avi', 'divx' => 'video/x-msvideo',
+        'ts', 'm2ts', 'mts' => 'video/mp2t',
+        'mpg', 'mpeg', 'vob' => 'video/mpeg',
+        'wmv' => 'video/x-ms-wmv',
+        'flv' => 'video/x-flv',
+        'ogm' => 'video/ogg',
+        '3gp' => 'video/3gpp',
         'mp3' => 'audio/mpeg',
         'aac', 'm4a', 'm4b' => 'audio/mp4',
         'ogg', 'oga', 'opus' => 'audio/ogg',
@@ -363,10 +369,11 @@ function get_stream_mime(string $ext): ?string {
 /**
  * Input options for every ffmpeg/ffprobe that opens a user file. ffmpeg picks the demuxer from the content, not the
  * extension: a DASH or HLS manifest named .mp4 would make it open any file its URLs name. The list holds the demuxers
- * of the extensions get_stream_mime() accepts (the mov and matroska ones are named with commas), plus mpegts: HLS captures are saved as MPEG-TS under a .mp4 name.
+ * of the extensions get_stream_mime() accepts (the mov and matroska ones are named with commas): mpegts (ts, m2ts, mts, and HLS
+ * captures saved under a .mp4 name), mpeg (the MPEG-PS of mpg, mpeg, vob), asf (wmv), flv, avi (divx), ogg (ogm).
  */
 function ffmpeg_input_guard(): string {
-    return ' -format_whitelist mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mp3,aac,ogg,flac,wav -protocol_whitelist file';
+    return ' -format_whitelist mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,asf,flv,mp3,aac,ogg,flac,wav -protocol_whitelist file';
 }
 
 /**
@@ -374,7 +381,7 @@ function ffmpeg_input_guard(): string {
  * S'arrête dès le premier trouvé (early return).
  */
 function dir_has_video(string $path): bool {
-    static $videoExts = ['mp4' => 1, 'm4v' => 1, 'mov' => 1, 'webm' => 1, 'mkv' => 1, 'avi' => 1];
+    static $videoExts = ['mp4' => 1, 'm4v' => 1, 'mov' => 1, 'webm' => 1, 'mkv' => 1, 'avi' => 1, 'divx' => 1, 'ts' => 1, 'm2ts' => 1, 'mts' => 1, 'mpg' => 1, 'mpeg' => 1, 'vob' => 1, 'wmv' => 1, 'flv' => 1, 'ogm' => 1, '3gp' => 1];
     try {
         $it = new RecursiveIteratorIterator(
             new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
