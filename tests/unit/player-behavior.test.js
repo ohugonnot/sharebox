@@ -356,6 +356,22 @@ test('cascade: native that fails goes to the remux when it can carry the file, t
   assert.equal(p.state().mode, 'transcode', 'remux failed too: transcode');
 });
 
+test('containers a browser cannot open (MPEG-TS, MPEG-PS, ASF, FLV, AVI) never start native: remux when the streams can be copied, else transcode', async () => {
+  const cases = [
+    ['mpegts h264/aac', { videoCodec: 'h264', audio: [{ index: 0, codec: 'aac', start: -0.005, label: 'FR' }] }, 'remux'],
+    ['m2ts h264/ac3', { videoCodec: 'h264', audio: [{ index: 0, codec: 'ac3', start: -0.005, label: 'FR' }] }, 'remux'],
+    ['mpeg-ps mpeg2/mp2', { videoCodec: 'mpeg2video', audio: [{ index: 0, codec: 'mp2', start: -0.005, label: 'FR' }] }, 'transcode'],
+    ['asf wmv2/wma', { videoCodec: 'wmv2', audio: [{ index: 0, codec: 'wmav2', start: -0.005, label: 'FR' }] }, 'transcode'],
+    ['flv flv1/mp3', { videoCodec: 'flv1', audio: [{ index: 0, codec: 'mp3', start: -0.005, label: 'FR' }] }, 'transcode'],
+    ['avi mpeg4/mp3', { videoCodec: 'mpeg4', audio: [{ index: 0, codec: 'mp3', start: -0.005, label: 'FR' }] }, 'transcode'],
+  ];
+  for (const [name, over, want] of cases) {
+    const p = createPlayer({ canPlay: true });
+    await p.answerProbe(Object.assign({}, PROBE_H264, { isMKV: false, isMP4: false }, over)); await p.tick(10);
+    assert.equal(p.state().mode, want, name);
+  }
+});
+
 // ---- subtitles: the server answers 503 while a pre-cache of the file runs
 const VTT = 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nbonjour\n';
 test('subtitles: a 503 (pre-cache still running) shows "Chargement des sous-titres" and is asked again, then displayed', async () => {
