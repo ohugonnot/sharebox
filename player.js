@@ -204,6 +204,7 @@ function plog(tag, msg, data) {
         hasFailed: false, stallCount: 0, failRetries: 0,
         videoHeight: 0, startGen: 0,
         keyframeAbort: null, remuxStalls: [], seekFrom: null, lastStartAt: 0, remuxWait: false, preBurnMode: '', tmpMode: '', pageSticky: false, transientFalls: 0, waitPlayed: false, waitUserPaused: false,
+        dlStop: null,   // position kept while the playback is stopped by a click on Télécharger (null = not stopped)
         // timers
         fsHideTimer: null, videoWidthTimer: null,
         failRetryTimer: null, stallTimer: null, stallInterval: null,
@@ -587,6 +588,7 @@ function plog(tag, msg, data) {
     }
     function startStream(resumeAt, opts) {
         opts = opts || {};
+        S.dlStop = null;
         seekCo.cancel(); S.seekPending = false;
         clearTimeout(S.failRetryTimer);
         var gen = ++S.startGen;
@@ -629,6 +631,34 @@ function plog(tag, msg, data) {
         S.offset = resumeAt || 0;
         loadSource(mode, S.offset, opts.keepPaused);
     }
+
+    // A click on Télécharger: the viewer wants the file, not the stream. Everything the page made the server run stops
+    // (stream, background subtitle extraction); ▶ starts again at the same position.
+    function stopForDownload() {
+        var pos = player.ended ? 0 : playPos();
+        seekCo.cancel(); S.seekPending = false;
+        clearTimeout(S.failRetryTimer); clearTimeout(S.videoWidthTimer);
+        clearInterval(S.autoNextTimer); S.autoNextTimer = null;
+        if (S.keyframeAbort) { try { S.keyframeAbort.abort(); } catch (e) {} S.keyframeAbort = null; }
+        ++S.startGen; ++Subs._gen; // a keyframe or subtitle answer still on its way starts nothing
+        S.remuxWait = false; S.hasFailed = false;
+        player.pause();
+        clearStallWatchdog();
+        player.removeAttribute('src');
+        player.load();
+        S.offset = pos; S.dlStop = pos; // currentTime is 0 without a source: realTime() still reads pos
+        player.dispatchEvent(new Event('pause')); // load() dropped the queued one: the buttons would still show a playing video
+        hint.textContent = 'Lecture arrêtée pour le téléchargement. Appuyer sur ▶ pour lire'; hint.className = 'player-hint';
+        plog('STREAM', 'stopped for the download at ' + pos.toFixed(1));
+        if (isVideo) fetch(base + '?' + pp + 'precache_stop=1', {credentials: 'same-origin', keepalive: true}).catch(function() {});
+    }
+    // A start nobody clicked for (page opening, late probe): not after a click on Télécharger.
+    function autoStart(pos) {
+        if (S.dlStop !== null) { S.offset = S.dlStop = pos; return; }
+        startStream(pos);
+    }
+    var dlBtn = document.getElementById('dl-btn');
+    if (dlBtn) dlBtn.addEventListener('click', stopForDownload);
 
     // Choisit le mode optimal à partir du probe (avant de démarrer le stream)
     var _canPlayEl = document.createElement('video');
@@ -695,7 +725,7 @@ function plog(tag, msg, data) {
         return 'Lecture impossible. Utilisez le bouton Télécharger.';
     }
     function onFail() {
-        if (S.hasFailed) return;
+        if (S.hasFailed || S.dlStop !== null) return;
         S.hasFailed = true;
         var pos = playPos();
         var errCode = player.error ? player.error.code : 0;
@@ -852,12 +882,21 @@ function plog(tag, msg, data) {
     });
     player.addEventListener('pause', function() { clearStallWatchdog(); clearTimeout(stableTimer); stableTimer = null; if (S.remuxWait && S.waitPlayed) S.waitUserPaused = true; });
     player.addEventListener('play', function() { if (S.remuxWait) S.waitPlayed = true; });
+    // Every way to play (button, tap, keyboard, headset) ends in play(), which fires this even without a source.
+    // After the listener above: the pause() of the remux start this one triggers must not read as the viewer pausing.
+    player.addEventListener('play', function() {
+        if (S.dlStop === null) return;
+        hint.textContent = '';
+        startStream(S.dlStop);
+        if (Subs._pending >= 0) Subs.load(Subs._pending);
+    });
 
     // ── Module sous-titres ────────────────────────────────────────────────────
     var SUBS_BUSY_BUDGET_MS = 40 * 60 * 1000; // as long as the longest pre-cache (huge files)
     var Subs = {
         cues: [], types: [], urls: [],
         _div: null, _divTop: null, _idx: 0, _gen: 0, _track: null, _trackUrl: null,
+        _pending: -1, // text track asked and not loaded yet
         resetIdx: function() { this._idx = this.cues.length ? this._find(realTime()) : 0; },
         _find: function(t) {
             var lo = 0, hi = this.cues.length;
@@ -930,6 +969,11 @@ function plog(tag, msg, data) {
                 this._divTop.innerHTML = this._renderCueHtml(topTxt);
             }
         },
+        // The saved or default track, chosen by the page: waits for ▶ after a click on Télécharger.
+        autoLoad: function(idx) {
+            if (S.dlStop !== null) { this._pending = idx; return; }
+            this.load(idx);
+        },
         // isRetry: called by our own timer (same track): the counters go on; a user's choice starts them again.
         load: function(idx, isRetry) {
             if (!isRetry) { this._emptyRetries = 0; this._busyStart = Date.now(); }
@@ -938,6 +982,7 @@ function plog(tag, msg, data) {
             var gen = ++this._gen;
             var wasBurning = S.burnSub >= 0, pos = playPos();
             this.cues = []; this._idx = 0; S.burnSub = -1;
+            this._pending = idx >= 0 && this.types[idx] !== 'image' && this.urls[idx] ? idx : -1;
             if (this._div) this._div.innerHTML = '';
             this._syncTrack();
             // Burning a picture subtitle forces the transcode: remember a remux to bring it back when the burn ends.
@@ -956,6 +1001,7 @@ function plog(tag, msg, data) {
                 // Le pré-cache background (lancé au probe) a probablement déjà rempli le cache
                 // Si pas encore prêt, le serveur fait l'extraction complète (~30-50s sur gros fichiers)
                 var giveUp = function() {
+                    self._pending = -1;
                     hint.textContent = 'Sous-titres indisponibles'; hint.className = 'player-hint error';
                     setTimeout(function() { if (hint.textContent === 'Sous-titres indisponibles') hint.textContent = ''; }, 4000);
                 };
@@ -994,7 +1040,7 @@ function plog(tag, msg, data) {
                             setTimeout(function() { if (gen === self._gen) self.load(idx, true); }, 5000);
                             return;
                         }
-                        self._emptyRetries = 0;
+                        self._emptyRetries = 0; self._pending = -1;
                         if (/^Chargement des sous-titres/.test(hint.textContent)) hint.textContent = '';
                         self.cues = parseVTT(t);
                         self._idx = self._find(realTime());
@@ -1127,9 +1173,10 @@ function plog(tag, msg, data) {
         var isNative = S.confirmed === 'native';
         t = isNative ? Math.max(0, Math.min(S.duration, t)) : PlayerSeek.clampTarget(t, S.duration, SEEK_END_MARGIN_S);
         plog('SEEK', fmtTime(t) + ' (' + (t / S.duration * 100).toFixed(0) + '%) mode=' + curMode());
-        S.seekPending = true;
         var pct = t / S.duration * 100;
         seekFill.style.width = pct + '%'; seekThumb.style.left = pct + '%'; timeCurrent.textContent = fmtTime(t);
+        if (S.dlStop !== null) { S.offset = S.dlStop = t; return; } // stopped by Télécharger: where ▶ will start
+        S.seekPending = true;
         if (isNative) {
             seekCo.cancel();
             S.offset = 0; // safety: ensure no stale offset from an earlier unconfirmed seek
@@ -1359,7 +1406,7 @@ function plog(tag, msg, data) {
             var savedSubIdx = parseInt(savedSub, 10);
             if (!isNaN(savedSubIdx) && savedSubIdx >= 0 && savedSubIdx < d.subtitles.length) {
                 selSub.value = savedSubIdx;
-                Subs.load(savedSubIdx);
+                Subs.autoLoad(savedSubIdx);
             } else {
                 // player_sub_* n'est écrit que si l'utilisateur a choisi explicitement un sous-titre.
                 // Absent = jamais choisi → appliquer la préférence globale (intentionnellement asymétrique
@@ -1368,7 +1415,7 @@ function plog(tag, msg, data) {
                 if (prefSubs && prefSubs !== 'off') {
                     for (var si = 0; si < d.subtitles.length; si++) {
                         if (d.subtitles[si].type !== 'unknown' && normLang(d.subtitles[si].lang) === normLang(prefSubs)) {
-                            selSub.value = si; Subs.load(si); break;
+                            selSub.value = si; Subs.autoLoad(si); break;
                         }
                     }
                 }
@@ -1724,6 +1771,7 @@ function plog(tag, msg, data) {
         player.addEventListener('pause', function() { saveContinueWatching(); });
         // Auto-next épisode
         var autoNextEl = null;
+        if (dlBtn) dlBtn.addEventListener('click', function() { if (autoNextEl) autoNextEl.remove(); }); // its countdown is stopped too
         player.addEventListener('ended', function() {
             lsSet(posKey, '0'); clearCfg();
             if (!episodeNav.next) return;
@@ -2036,7 +2084,7 @@ function plog(tag, msg, data) {
             updateModeUI();
             onResume(0);
         });
-        setTimeout(function() { if (banner.parentNode) { banner.remove(); onResume(pos); } }, 8000);
+        setTimeout(function() { if (banner.parentNode) { banner.remove(); if (S.dlStop !== null) autoStart(pos); else onResume(pos); } }, 8000);
     }
     if (isVideo) {
         plog('INIT', 'video startup | savedPos=' + savedPos + ' savedCfg=' + JSON.stringify(savedCfg) + ' episodeNav=' + JSON.stringify(episodeNav));
@@ -2051,7 +2099,7 @@ function plog(tag, msg, data) {
                 plog('INIT', 'probe timeout → fallback natif');
                 streamStarted = true; fallbackAt = Date.now(); hint.textContent = '';
                 if (savedPos > 30) { showResumeBanner(savedPos, function(pos) { startStream(pos); }); }
-                else { startStream(savedPos); }
+                else { autoStart(savedPos); }
             }
         }, 2000);
         fetch(base + '?' + pp + 'probe=1', probeCtrl ? {signal: probeCtrl.signal} : {})
@@ -2089,13 +2137,14 @@ function plog(tag, msg, data) {
                         plog('INIT', 'show resume banner at ' + fmtTime(savedPos));
                         showResumeBanner(savedPos, function(pos) { plog('RESUME', pos > 0 ? 'reprendre à ' + fmtTime(pos) : 'depuis le début'); startStream(pos); });
                     } else {
-                        startStream(0);
+                        autoStart(0);
                     }
                 } else if (fallbackAt && Date.now() - fallbackAt < 3000) {
                     // Probe arrivé peu après le fallback natif — si le mode optimal est différent, restart proactif
                     // Seulement si < 3s (au-delà, la lecture native est probablement établie)
                     var optimalMode = chooseModeFromProbe(d);
-                    if (optimalMode !== 'native') {
+                    if (S.dlStop !== null) S.step = S.confirmed = optimalMode; // stopped by Télécharger: for the next ▶
+                    else if (optimalMode !== 'native') {
                         plog('INIT', 'late probe restart → ' + optimalMode + ' at ' + realTime().toFixed(1));
                         S.step = S.confirmed = optimalMode;
                         hint.textContent = optimalMode === 'transcode' ? 'Transcodage en cours...' : 'Remux en cours...';
@@ -2110,7 +2159,7 @@ function plog(tag, msg, data) {
                 if (!streamStarted) {
                     streamStarted = true; hint.textContent = '';
                     if (savedPos > 30) { showResumeBanner(savedPos, function(pos) { startStream(pos); }); }
-                    else { startStream(savedPos); }
+                    else { autoStart(savedPos); }
                 }
             });
     } else {
