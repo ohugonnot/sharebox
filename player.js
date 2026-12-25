@@ -1173,10 +1173,10 @@ function plog(tag, msg, data) {
         var isNative = S.confirmed === 'native';
         t = isNative ? Math.max(0, Math.min(S.duration, t)) : PlayerSeek.clampTarget(t, S.duration, SEEK_END_MARGIN_S);
         plog('SEEK', fmtTime(t) + ' (' + (t / S.duration * 100).toFixed(0) + '%) mode=' + curMode());
-        if (S.dlStop !== null) { S.offset = S.dlStop = t; updateSeekUI(); return; } // stopped by Télécharger: where ▶ will start
-        S.seekPending = true;
         var pct = t / S.duration * 100;
         seekFill.style.width = pct + '%'; seekThumb.style.left = pct + '%'; timeCurrent.textContent = fmtTime(t);
+        if (S.dlStop !== null) { S.offset = S.dlStop = t; return; } // stopped by Télécharger: where ▶ will start
+        S.seekPending = true;
         if (isNative) {
             seekCo.cancel();
             S.offset = 0; // safety: ensure no stale offset from an earlier unconfirmed seek

@@ -602,6 +602,7 @@ test('a jump made while stopped by Télécharger is where play starts, native or
     await clickDownload(p);
     await jumpTo(p, 0.75);
     assert.equal(Math.round(p.state().realTime), 90);
+    assert.equal(p.els['time-current'].textContent, '1:30', 'the bar shows it');
     const n = p.streamSrcs().length;
     p.video.play(); await p.flush();
     if (native) { assert.equal(p.streamSrcs().length, n + 1); p.video.dispatch('loadedmetadata'); assert.equal(p.video.currentTime, 90); }
@@ -613,9 +614,11 @@ test('Télécharger at the end of an episode cancels the countdown to the next o
   const p = await started({ asyncEvents: true, config: { episodeNav: { prev: null, next: { name: 'E02', url: '/dl/t?p=e2.mkv&play=1' } } } });
   await p.playing(120);
   let left = 0; p.ctx.location = { search: '', set href(v) { left++; }, assign() { left++; } }; p.win.location = p.ctx.location;
-  p.video.ended = true; p.video.dispatch('ended'); await p.flush();
+  p.video.currentTime = 120; p.video.ended = true; p.video.dispatch('ended'); await p.flush();
+  let gone = false; p.created.find((e) => e.className === 'autonext-overlay').remove = () => { gone = true; };
   await clickDownload(p);
   await p.tick(10000);
   assert.equal(left, 0);
+  assert.equal(gone, true, 'its panel is removed');
   assert.equal(p.state().realTime, 0, 'play starts the episode again');
 });
