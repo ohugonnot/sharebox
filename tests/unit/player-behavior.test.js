@@ -527,16 +527,17 @@ test('a 0.167 s delay (repaired reordering) sets the offset and keeps the displa
 // ---- click on Télécharger
 const stopReqs = (p) => p.fetches.filter((f) => /precache_stop=1/.test(f.url));
 async function clickDownload(p) { p.els['dl-btn'].dispatch('click'); await p.flush(); }
-// removeAttribute('src') does nothing in the fake DOM
-function realSrc(p) { p.video.removeAttribute = (a) => { if (a === 'src') p.video.src = ''; }; }
+const BROWSER = { asyncEvents: true };
 
 test('Télécharger stops the stream and the subtitle extraction; play starts again at the same position', async () => {
-  const p = await started(); realSrc(p);
+  const p = await started(BROWSER);
+  p.els['play-btn'].setAttribute = function (k, v) { if (k === 'aria-pressed') this.aria = v; };
   await p.playing(120);
   p.video.currentTime = 40; const at = p.state().realTime;
   await clickDownload(p);
   assert.equal(lastSrc(p), '', 'the stream is dropped');
   assert.equal(p.video.paused, true);
+  assert.equal(p.els['play-btn'].aria, 'false', 'the button offers to play');
   assert.equal(stopReqs(p).length, 1);
   assert.ok(Math.abs(p.state().realTime - at) < 0.01, 'the position is kept');
   const n = p.streamSrcs().length;
@@ -546,10 +547,11 @@ test('Télécharger stops the stream and the subtitle extraction; play starts ag
   assert.equal(p.keyframeReqs().length, 1);
   await answerKeyframe(p, PICK(38, 48));
   assert.match(lastSrc(p), /stream=remux.*start=38\.000/);
+  assert.equal(p.video.paused, false, 'one press on play is enough');
 });
 
 test('Télécharger before the probe answers: the stream never starts, play still works', async () => {
-  const p = createPlayer(); realSrc(p);
+  const p = createPlayer(BROWSER);
   await clickDownload(p);
   await p.answerProbe(PROBE_H264); await p.tick(5000);
   assert.equal(p.streamSrcs().length, 0);
@@ -558,7 +560,7 @@ test('Télécharger before the probe answers: the stream never starts, play stil
 });
 
 test('Télécharger while the resume banner waits: its 8 s timer starts nothing and play resumes there', async () => {
-  const p = createPlayer({ storage: { 'player_seek_/dl/tp=film.mkv&': '60' } }); realSrc(p);
+  const p = createPlayer({ asyncEvents: true, storage: { 'player_seek_/dl/tp=film.mkv&': '60' } });
   await p.answerProbe(PROBE_H264); await p.tick(10);
   await clickDownload(p);
   await p.tick(9000);
@@ -568,7 +570,7 @@ test('Télécharger while the resume banner waits: its 8 s timer starts nothing 
 });
 
 test('Télécharger while a keyframe is asked: the late answer starts nothing', async () => {
-  const p = await started(); realSrc(p);
+  const p = await started(BROWSER);
   await p.playing(120);
   await jumpTo(p, 0.5);
   const n = p.streamSrcs().length;
@@ -579,7 +581,7 @@ test('Télécharger while a keyframe is asked: the late answer starts nothing', 
 });
 
 test('Télécharger while a subtitle is awaited: no more request, asked again on play', async () => {
-  const p = createPlayer({ manualFetch: /subtitle=/, storage: { 'player_cfg_/dl/tp=film.mkv&': JSON.stringify({ mode: 'remux', sub: 0, burnSub: -1 }) } }); realSrc(p);
+  const p = createPlayer({ asyncEvents: true, manualFetch: /subtitle=/, storage: { 'player_cfg_/dl/tp=film.mkv&': JSON.stringify({ mode: 'remux', sub: 0, burnSub: -1 }) } });
   await p.answerProbe(Object.assign({}, PROBE_H264, { subtitles: [{ index: 0, type: 'text', codec: 'subrip', label: 'FR' }] })); await p.tick(10);
   const subs = () => p.fetches.filter((f) => /subtitle=/.test(f.url));
   if (subs().length === 0) { const s = p.select('subtitle'); s.value = '0'; s.dispatch('change'); await p.flush(); }
@@ -589,4 +591,31 @@ test('Télécharger while a subtitle is awaited: no more request, asked again on
   assert.equal(subs().length, 1);
   p.video.play(); await p.flush();
   assert.equal(subs().length, 2);
+});
+
+test('a jump made while stopped by Télécharger is where play starts, native or remux', async () => {
+  for (const native of [false, true]) {
+    const p = createPlayer({ asyncEvents: true, canPlay: native });
+    await p.answerProbe(PROBE_H264); await p.tick(10);
+    await p.playing(120);
+    p.video.currentTime = 40;
+    await clickDownload(p);
+    await jumpTo(p, 0.75);
+    assert.equal(Math.round(p.state().realTime), 90);
+    const n = p.streamSrcs().length;
+    p.video.play(); await p.flush();
+    if (native) { assert.equal(p.streamSrcs().length, n + 1); p.video.dispatch('loadedmetadata'); assert.equal(p.video.currentTime, 90); }
+    else assert.match(p.keyframeReqs().pop().url, /keyframe=90\.000/);
+  }
+});
+
+test('Télécharger at the end of an episode cancels the countdown to the next one', async () => {
+  const p = await started({ asyncEvents: true, config: { episodeNav: { prev: null, next: { name: 'E02', url: '/dl/t?p=e2.mkv&play=1' } } } });
+  await p.playing(120);
+  let left = 0; p.ctx.location = { search: '', set href(v) { left++; }, assign() { left++; } }; p.win.location = p.ctx.location;
+  p.video.ended = true; p.video.dispatch('ended'); await p.flush();
+  await clickDownload(p);
+  await p.tick(10000);
+  assert.equal(left, 0);
+  assert.equal(p.state().realTime, 0, 'play starts the episode again');
 });

@@ -635,9 +635,10 @@ function plog(tag, msg, data) {
     // A click on Télécharger: the viewer wants the file, not the stream. Everything the page made the server run stops
     // (stream, background subtitle extraction); ▶ starts again at the same position.
     function stopForDownload() {
-        var pos = playPos();
+        var pos = player.ended ? 0 : playPos();
         seekCo.cancel(); S.seekPending = false;
         clearTimeout(S.failRetryTimer); clearTimeout(S.videoWidthTimer);
+        clearInterval(S.autoNextTimer); S.autoNextTimer = null;
         if (S.keyframeAbort) { try { S.keyframeAbort.abort(); } catch (e) {} S.keyframeAbort = null; }
         ++S.startGen; ++Subs._gen; // a keyframe or subtitle answer still on its way starts nothing
         S.remuxWait = false; S.hasFailed = false;
@@ -646,6 +647,7 @@ function plog(tag, msg, data) {
         player.removeAttribute('src');
         player.load();
         S.offset = pos; S.dlStop = pos; // currentTime is 0 without a source: realTime() still reads pos
+        player.dispatchEvent(new Event('pause')); // load() dropped the queued one: the buttons would still show a playing video
         hint.textContent = 'Lecture arrêtée pour le téléchargement. Appuyer sur ▶ pour lire'; hint.className = 'player-hint';
         plog('STREAM', 'stopped for the download at ' + pos.toFixed(1));
         if (isVideo) fetch(base + '?' + pp + 'precache_stop=1', {credentials: 'same-origin', keepalive: true}).catch(function() {});
@@ -657,13 +659,6 @@ function plog(tag, msg, data) {
     }
     var dlBtn = document.getElementById('dl-btn');
     if (dlBtn) dlBtn.addEventListener('click', stopForDownload);
-    // Every way to play (button, tap, keyboard, headset) ends in play(), which fires this even without a source.
-    player.addEventListener('play', function() {
-        if (S.dlStop === null) return;
-        hint.textContent = '';
-        startStream(S.dlStop);
-        if (Subs._pending >= 0) Subs.load(Subs._pending);
-    });
 
     // Choisit le mode optimal à partir du probe (avant de démarrer le stream)
     var _canPlayEl = document.createElement('video');
@@ -887,6 +882,14 @@ function plog(tag, msg, data) {
     });
     player.addEventListener('pause', function() { clearStallWatchdog(); clearTimeout(stableTimer); stableTimer = null; if (S.remuxWait && S.waitPlayed) S.waitUserPaused = true; });
     player.addEventListener('play', function() { if (S.remuxWait) S.waitPlayed = true; });
+    // Every way to play (button, tap, keyboard, headset) ends in play(), which fires this even without a source.
+    // After the listener above: the pause() of the remux start this one triggers must not read as the viewer pausing.
+    player.addEventListener('play', function() {
+        if (S.dlStop === null) return;
+        hint.textContent = '';
+        startStream(S.dlStop);
+        if (Subs._pending >= 0) Subs.load(Subs._pending);
+    });
 
     // ── Module sous-titres ────────────────────────────────────────────────────
     var SUBS_BUSY_BUDGET_MS = 40 * 60 * 1000; // as long as the longest pre-cache (huge files)
@@ -1170,6 +1173,7 @@ function plog(tag, msg, data) {
         var isNative = S.confirmed === 'native';
         t = isNative ? Math.max(0, Math.min(S.duration, t)) : PlayerSeek.clampTarget(t, S.duration, SEEK_END_MARGIN_S);
         plog('SEEK', fmtTime(t) + ' (' + (t / S.duration * 100).toFixed(0) + '%) mode=' + curMode());
+        if (S.dlStop !== null) { S.offset = S.dlStop = t; updateSeekUI(); return; } // stopped by Télécharger: where ▶ will start
         S.seekPending = true;
         var pct = t / S.duration * 100;
         seekFill.style.width = pct + '%'; seekThumb.style.left = pct + '%'; timeCurrent.textContent = fmtTime(t);
@@ -1767,6 +1771,7 @@ function plog(tag, msg, data) {
         player.addEventListener('pause', function() { saveContinueWatching(); });
         // Auto-next épisode
         var autoNextEl = null;
+        if (dlBtn) dlBtn.addEventListener('click', function() { if (autoNextEl) autoNextEl.remove(); }); // its countdown is stopped too
         player.addEventListener('ended', function() {
             lsSet(posKey, '0'); clearCfg();
             if (!episodeNav.next) return;

@@ -2098,7 +2098,8 @@ function subtitle_precache_cancelled(string $lockPath, int $since): bool {
 /**
  * The viewer downloads the file: stops its running pre-cache and keeps the probe still on its way from starting one. Not a
  * failure: subtitles asked later are extracted as usual. The worker leads its own session (setsid) and wrote "pid|start time"
- * in the lock file; only its `timeout` is signalled (it passes the signal on to ffmpeg), so the worker cleans up after itself.
+ * in the lock file; only ffmpeg and its `timeout` are signalled, so the worker cleans up after itself. Both names: busybox runs
+ * `timeout` in another session, and coreutils has not started ffmpeg yet in the first milliseconds.
  * @return bool a running pass was signalled
  */
 function subtitle_precache_cancel(string $lockPath): bool {
@@ -2108,7 +2109,7 @@ function subtitle_precache_cancel(string $lockPath): bool {
     $pid = (int)$pid;
     // The start time tells a recycled pid from the worker
     if ($pid <= 1 || $start === '' || procStartTime($pid) !== $start) return false;
-    exec('pkill -TERM -s ' . $pid . ' -x timeout', $o, $rc);
+    exec('pkill -TERM -s ' . $pid . ' -x "ffmpeg|timeout"', $o, $rc);
     return $rc === 0;
 }
 

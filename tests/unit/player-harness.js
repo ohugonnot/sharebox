@@ -28,6 +28,7 @@ function fakeEl(name) {
     cloneNode() { return fakeEl(name); }, append() {}, prepend() {}, replaceChildren() {},
   };
   makeListeners(el);
+  el.dispatchEvent = (ev) => { el.dispatch(ev.type, ev); return true; };
   return el;
 }
 
@@ -63,6 +64,15 @@ function createPlayer(opts = {}) {
   video.playCalls = 0;
   video.play = function () { this.playCalls++; if (this.paused) { this.paused = false; this.dispatch('play'); } return Promise.resolve(); };
   video.pause = function () { if (!this.paused) { this.paused = true; this.dispatch('pause'); } };
+  // Like a browser: play/pause events are queued tasks, and load() drops those still waiting. removeAttribute('src') works.
+  if (opts.asyncEvents) {
+    let queue = [];
+    const fire = (type) => { const t = { type }; queue.push(t); setImmediate(() => { const i = queue.indexOf(t); if (i >= 0) { queue.splice(i, 1); video.dispatch(type); } }); };
+    video.play = function () { this.playCalls++; if (this.paused) { this.paused = false; fire('play'); } return Promise.resolve(); };
+    video.pause = function () { if (!this.paused) { this.paused = true; fire('pause'); } };
+    video.load = function () { queue = []; this.srcs.push(this.src); this.readyState = 0; this.currentTime = 0; this.paused = true; };
+    video.removeAttribute = function (a) { if (a === 'src') this.src = ''; };
+  }
   video.requestVideoFrameCallback = () => 0;
   // ---- fetch (scripted)
   const fetches = [];
@@ -92,7 +102,7 @@ function createPlayer(opts = {}) {
   const ctx = {
     document, localStorage, window: win, navigator: { userAgent: 'Mozilla/5.0 Chrome/120', platform: 'Linux', maxTouchPoints: 0 },
     location: { search: '' }, fetch: fetchImpl,
-    AbortController, Promise, JSON, Math, Date: Object.assign(function () { return new global.Date(now); }, { now: () => now }), parseInt, parseFloat, isFinite, isNaN, Object, Array, String, Number, Error, RegExp,
+    Event: class { constructor(type) { this.type = type; } }, AbortController, Promise, JSON, Math, Date: Object.assign(function () { return new global.Date(now); }, { now: () => now }), parseInt, parseFloat, isFinite, isNaN, Object, Array, String, Number, Error, RegExp,
     setTimeout: clock.setTimeout, clearTimeout: clock.clear, setInterval: clock.setInterval, clearInterval: clock.clear,
     requestAnimationFrame: (fn) => clock.setTimeout(fn, 16), cancelAnimationFrame: clock.clear,
     console: { log() {}, warn() {}, error() {} }, performance: { now: () => now },
