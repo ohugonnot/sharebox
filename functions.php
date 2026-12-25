@@ -2068,6 +2068,7 @@ const SUBTITLE_PRECACHE_MAX = 2;   // pre-cache passes running at once (each rea
 defined('SUBTITLE_PRECACHE_WAIT') || define('SUBTITLE_PRECACHE_WAIT', 3); // subtitle.php waits this long (s) for a running pre-cache, then answers 503 (the player asks again)
 const SUBTITLE_ONDEMAND_MAX_BYTES = SUBTITLE_EXTRACT_TIMEOUT * 80 * 1024 * 1024; // what the on-demand timeout can read at ~80 MB/s: above, only the pre-cache extracts
 const SUBTITLE_PRECACHE_RETRY_WITHIN = 30; // a group pass that fails after longer than this (s) is not retried track by track
+const SUBTITLE_PRECACHE_CANCEL_TTL = 60;   // no new pre-cache of a file this long (s) after a click on Télécharger (its probe may still be running)
 const SUBTITLE_PRECACHE_FAILED_TTL = 600;  // a failed pre-cache is remembered this long (s): no respawn from subtitle.php meanwhile
 
 /** Timeout (s) of a pre-cache pass: 60 s + the whole file at 40 MB/s, within 120..2400. */
@@ -2082,6 +2083,33 @@ function subtitle_precache_failed(string $lockPath): bool {
     clearstatcache(true, $lockPath . '.failed');
     $m = @filemtime($lockPath . '.failed');
     return $m !== false && time() - $m < SUBTITLE_PRECACHE_FAILED_TTL;
+}
+
+/**
+ * Was the pre-cache of this file cancelled at $since (Unix time) or later?
+ * @phpstan-impure another process writes the marker
+ */
+function subtitle_precache_cancelled(string $lockPath, int $since): bool {
+    clearstatcache(true, $lockPath . '.cancel');
+    $m = @filemtime($lockPath . '.cancel');
+    return $m !== false && $m >= $since;
+}
+
+/**
+ * The viewer downloads the file: stops its running pre-cache and keeps the probe still on its way from starting one. Not a
+ * failure: subtitles asked later are extracted as usual. The worker leads its own session (setsid) and wrote "pid|start time"
+ * in the lock file; only its `timeout` is signalled (it passes the signal on to ffmpeg), so the worker cleans up after itself.
+ * @return bool a running pass was signalled
+ */
+function subtitle_precache_cancel(string $lockPath): bool {
+    @touch($lockPath . '.cancel');
+    if (!subtitle_precache_running($lockPath)) return false;
+    [$pid, $start] = explode('|', trim((string)@file_get_contents($lockPath)), 2) + [1 => ''];
+    $pid = (int)$pid;
+    // The start time tells a recycled pid from the worker
+    if ($pid <= 1 || $start === '' || procStartTime($pid) !== $start) return false;
+    exec('pkill -TERM -s ' . $pid . ' -x timeout', $o, $rc);
+    return $rc === 0;
 }
 
 /**
@@ -2200,7 +2228,7 @@ function subtitle_precache_missing(PDO $db, string $path, int $mtime, array $tex
 
 /**
  * The worker. 3 = another pre-cache of this file runs, 5 = no slot (SUBTITLE_PRECACHE_MAX passes already running),
- * 1 = nothing to do, 4 = ffmpeg failed or timed out (what could not be extracted whole is NOT cached), 0 = done.
+ * 1 = nothing to do, 6 = cancelled (subtitle_precache_cancel()), 4 = ffmpeg failed or timed out (what could not be extracted whole is NOT cached), 0 = done.
  * One ffmpeg pass for all tracks in a private temp dir. A pass that does not end with rc 0 (timeout = 124, crash, an
  * undecodable track failing the whole group) leaves truncated files: nothing of it is stored. After a failure other than a
  * timeout the tracks are retried one by one, so one bad track does not cost the good ones. Only whole, valid WebVTT is stored.
@@ -2216,10 +2244,15 @@ function subtitle_precache_run(string $path, int $mtime, array $tracks, string $
 function subtitle_precache_run_inner(string $path, int $mtime, array $tracks, string $dbPath, string $lockPath, string $logFile, int $retryWithin): int {
     $lock = @fopen($lockPath, 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return 3;
+    $since = time() - 2; // cancelled between the spawn and here counts too
+    ftruncate($lock, 0);
+    fwrite($lock, getmypid() . '|' . procStartTime((int)getmypid()));
+    fflush($lock);
     $slot = subtitle_precache_acquire_slot();
     $tmp = sys_get_temp_dir() . '/sb_subpre_job_' . bin2hex(random_bytes(6));
     try {
         if (!$slot) return 5;
+        if (subtitle_precache_cancelled($lockPath, $since)) return 6;
         if (!@mkdir($tmp, 0700)) return 1;
         $db = new PDO('sqlite:' . $dbPath);
         $db->exec('PRAGMA busy_timeout=5000');
@@ -2236,6 +2269,7 @@ function subtitle_precache_run_inner(string $path, int $mtime, array $tracks, st
         $t0 = microtime(true);
         exec($cmd, $o, $rc);
         if ($rc === 0) { foreach ($tracks as $n) $store((int)$n); return 0; }
+        if (subtitle_precache_cancelled($lockPath, $since)) return 6;
         if (in_array($rc, [124, 137, 143], true)) return 4; // timeout / killed: the files are cut, and a second pass would be too
         if (microtime(true) - $t0 > $retryWithin) return 4; // failed late on a big file: one read per track would cost as much again
         // A track ffmpeg cannot decode failed the group: one pass per track, each stored only if its own rc is 0
@@ -2246,6 +2280,7 @@ function subtitle_precache_run_inner(string $path, int $mtime, array $tracks, st
             if ($one === '') continue;
             exec($one, $o2, $rc2);
             if ($rc2 === 0) $store($n); else $failed++;
+            if (subtitle_precache_cancelled($lockPath, $since)) return 6;
             if (in_array($rc2, [124, 137, 143], true)) return 4; // timed out: the next track would too
         }
         return $failed > 0 ? 4 : 0;
@@ -2273,7 +2308,8 @@ function subtitle_precache_spawn(PDO $db, string $path, int $mtime, array $subs)
     $missing = subtitle_precache_missing($db, $path, $mtime, subtitle_precache_text_tracks($subs));
     $lockPath = subtitle_precache_lock_path($path);
     // A pass that failed a moment ago (timeout on a huge file...) would fail again: no new full read at every opening
-    if (!$missing || subtitle_precache_running($lockPath) || subtitle_precache_failed($lockPath) || !subtitle_precache_slot_free()) return;
+    if (!$missing || subtitle_precache_running($lockPath) || subtitle_precache_failed($lockPath)
+        || subtitle_precache_cancelled($lockPath, time() - SUBTITLE_PRECACHE_CANCEL_TTL) || !subtitle_precache_slot_free()) return;
     @touch($lockPath);
     shell_exec(subtitle_precache_spawn_cmd($path, $mtime, $missing, DB_PATH, $lockPath, ffmpeg_log_path()));
     stream_log('SUBTITLE bg-precache | tracks=' . implode(',', $missing) . ' | ' . basename($path));

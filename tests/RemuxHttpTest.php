@@ -316,6 +316,25 @@ class RemuxHttpTest extends TestCase
         } finally { flock($fp, LOCK_UN); fclose($fp); }
     }
 
+    public function testPrecacheStopKeepsTheNextProbeFromStartingOne(): void
+    {
+        $f = self::$syn . '/dlstop.mkv';
+        copy(self::$syn . '/subs.mkv', $f);
+        $work = self::$servers['on']['work'];
+        $marker = $work . '/sharebox_subprecache_' . md5(realpath($f)) . '.lock.cancel';
+        $started = fn(): int => (int)preg_match_all('/SUBTITLE bg-precache \| tracks=[\d,]+ \| dlstop\.mkv/', (string)@file_get_contents($work . '/stream.log'));
+        [$code, $body] = $this->get('on', 'p=dlstop.mkv&precache_stop=1');
+        $this->assertSame(204, $code);
+        $this->assertSame('', $body);
+        $this->assertFileExists($marker);
+        $this->assertSame(200, $this->get('on', 'p=dlstop.mkv&probe=1')[0]);
+        $this->assertSame(0, $started(), 'the click on Télécharger wins over the probe');
+        touch($marker, time() - 3600);
+        $this->assertSame(200, $this->get('on', 'p=dlstop.mkv&probe=1')[0]);
+        $this->assertSame(1, $started(), 'a later opening pre-caches again');
+        @unlink($f);
+    }
+
     public function testHugeFileSubtitleIsNeverExtractedOnDemand(): void
     {
         $big = self::$syn . '/huge.mkv';

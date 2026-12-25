@@ -287,7 +287,7 @@ if (is_file($resolvedPath)) {
     }
 
     // ffmpeg and ffprobe open whatever a playlist or a concat file names: only plain media goes in.
-    if ((isset($_GET['probe']) || isset($_GET['subtitle']) || isset($_GET['keyframe']) || isset($_GET['keyframe_thumb']))
+    if ((isset($_GET['probe']) || isset($_GET['subtitle']) || isset($_GET['keyframe']) || isset($_GET['keyframe_thumb']) || isset($_GET['precache_stop']))
         && get_stream_mime(strtolower(pathinfo($resolvedPath, PATHINFO_EXTENSION))) === null) {
         http_response_code(404);
         exit;
@@ -296,6 +296,13 @@ if (is_file($resolvedPath)) {
     // Probe : retourne les pistes audio/sous-titres en JSON (pour le player)
     if (isset($_GET['probe']) && $_GET['probe'] === '1') {
         require __DIR__ . '/handlers/probe.php';
+    }
+
+    // Clic sur Télécharger dans le lecteur : l'extraction des sous-titres en arrière-plan ne sert plus à rien
+    if (isset($_GET['precache_stop'])) {
+        if (subtitle_precache_cancel(subtitle_precache_lock_path($resolvedPath))) stream_log('SUBTITLE bg-precache stopped (download) | ' . basename($resolvedPath));
+        http_response_code(204);
+        exit;
     }
 
     // Extraction sous-titre en WebVTT (avec cache SQLite)
@@ -2225,7 +2232,7 @@ function afficher_player(string $token, string $shareName, string $subPath, stri
         {$prevBtnHtml}
         <span class="player-name" title="{$fileNameHtml}">{$fileNameHtml}</span>
         {$nextBtnHtml}
-        <a class="player-btn accent" href="{$dlUrl}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span> Télécharger</span></a>
+        <a class="player-btn accent" id="dl-btn" href="{$dlUrl}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span> Télécharger</span></a>
     </div>
     <div class="player-card">
         <div class="fs-title" id="fs-title">{$prevBtnHtml}<span class="fs-title-text">{$fileNameHtml}</span>{$nextBtnHtml}</div>

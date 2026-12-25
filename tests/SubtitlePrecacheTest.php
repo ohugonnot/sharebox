@@ -380,4 +380,84 @@ exit 124', function () {
     {
         $this->assertLessThanOrEqual(5, SUBTITLE_PRECACHE_WAIT);
     }
+
+    // ── Click on Télécharger ──
+
+    /** Starts the real detached worker on a fake ffmpeg that hangs; returns its lock path once ffmpeg runs. */
+    private function hangingWorker(): string
+    {
+        $lock = $this->work . '/lock';
+        touch($lock);
+        shell_exec(subtitle_precache_spawn_cmd('/x.mkv', 5, [0, 1], $this->work . '/t.db', $lock, '/dev/null'));
+        for ($i = 0; $i < 100 && !is_file($this->work . '/calls'); $i++) usleep(50000);
+        $this->assertFileExists($this->work . '/calls', 'the worker started ffmpeg');
+        return $lock;
+    }
+
+    private function hangingFfmpeg(): string
+    {
+        // like ffmpeg, answers TERM with rc 255, which is none of the "killed" codes
+        return 'trap "echo term >> ' . $this->work . '/term; exit 255" TERM; echo $$ >> ' . $this->work . '/calls; i=0; while [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done';
+    }
+
+    public function testCancelStopsTheRunningPassWithoutMarkingItFailedNorRetryingIt(): void
+    {
+        $this->withFakeFfmpeg($this->hangingFfmpeg(), function () {
+            $this->db();
+            $lock = $this->hangingWorker();
+            touch($lock, time() - 10); // not "just spawned": only the held lock says it runs
+            $this->assertTrue(subtitle_precache_cancel($lock));
+            for ($i = 0; $i < 60 && subtitle_precache_running($lock); $i++) usleep(50000);
+            $this->assertFalse(subtitle_precache_running($lock), 'the worker is gone');
+            $this->assertFileExists($this->work . '/term', 'ffmpeg itself got the signal');
+            $this->assertCount(1, file($this->work . '/calls'), 'no track by track retry');
+            $this->assertFalse(subtitle_precache_failed($lock), 'a cancel is not a failure');
+            $this->assertSame([], glob(sys_get_temp_dir() . '/sb_subpre_job_*') ?: [], 'the worker cleaned its temp dir');
+        });
+    }
+
+    public function testCancelBeforeTheWorkerHoldsItsLockStopsItAtItsStart(): void
+    {
+        $this->withFakeFfmpeg('echo x >> ' . $this->work . '/calls', function () {
+            $this->db();
+            $lock = $this->work . '/lock';
+            $this->assertFalse(subtitle_precache_cancel($lock), 'nothing runs yet');
+            $this->assertSame(6, subtitle_precache_run('/x.mkv', 5, [0], $this->work . '/t.db', $lock, '/dev/null'));
+            $this->assertFileDoesNotExist($this->work . '/calls');
+            touch($lock . '.cancel', time() - 10);
+            $this->assertNotSame(6, subtitle_precache_run('/x.mkv', 5, [0], $this->work . '/t.db', $lock, '/dev/null'), 'an old cancel no longer counts');
+        });
+    }
+
+    public function testCancelNeverSignalsARecycledPid(): void
+    {
+        $this->withFakeFfmpeg($this->hangingFfmpeg(), function () {
+            $this->db();
+            $lock = $this->hangingWorker();
+            $real = (string)file_get_contents($lock);
+            file_put_contents($lock, explode('|', $real)[0] . '|1');
+            $this->assertFalse(subtitle_precache_cancel($lock));
+            usleep(300000);
+            $this->assertFileDoesNotExist($this->work . '/term');
+            file_put_contents($lock, $real);
+            $this->assertTrue(subtitle_precache_cancel($lock));
+            for ($i = 0; $i < 60 && subtitle_precache_running($lock); $i++) usleep(50000);
+        });
+    }
+
+    public function testAProbeAnsweringAfterTheClickStartsNoPreCache(): void
+    {
+        $code = 'define("STREAM_SLOT_DIR", $argv[1]); define("DB_PATH", $argv[1] . "/t.db"); require $argv[2];'
+            . ' $db = new PDO("sqlite:" . DB_PATH); $lock = subtitle_precache_lock_path("/x.mkv"); subtitle_precache_cancel($lock);'
+            . ' if ($argv[3] === "old") touch($lock . ".cancel", time() - 120);'
+            . ' subtitle_precache_spawn($db, "/x.mkv", 5, [["index" => 0, "type" => "text", "codec" => "subrip"]]);'
+            . ' echo is_file($lock) ? "SPAWNED" : "NONE";';
+        $this->db();
+        foreach (['fresh' => 'NONE', 'old' => 'SPAWNED'] as $when => $want) {
+            $this->withFakeFfmpeg('exit 0', function () use ($code, $when, $want) {
+                $out = shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' ' . escapeshellarg($this->work) . ' ' . escapeshellarg(dirname(__DIR__) . '/functions.php') . ' ' . $when . ' 2>/dev/null');
+                $this->assertStringEndsWith($want, (string)$out, $when);
+            });
+        }
+    }
 }
